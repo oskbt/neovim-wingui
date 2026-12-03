@@ -1,0 +1,400 @@
+//! `neovim-wingui --tray`: タスクトレイに常駐し、待機ウィンドウ (`--standby`) を 1 つ用意し続ける。
+//! 仕組みは standby.rs の説明を参照。
+
+use crate::{config, standby};
+use std::cell::RefCell;
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::*;
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+/// 起動の受け渡しの範囲 (テスト用)。環境変数 NVIMGUI_INSTANCE を付けて起動した窓・トレイは、同じ値の
+/// ものとだけファイルの受け渡し・待機ウィンドウの利用・タブの移動をする (本物の窓やトレイに干渉しない)
+pub fn instance_tag() -> Option<String> {
+    std::env::var("NVIMGUI_INSTANCE").ok().filter(|s| !s.is_empty())
+}
+
+/// 窓に付ける範囲の印 (instance_tag の値のハッシュ。付けていなければ 0)
+pub fn instance_mark() -> usize {
+    instance_tag().map(|t| t.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3)) as usize | 1).unwrap_or(0)
+}
+
+/// 範囲の印を窓に付ける (なければ何もしない)
+pub unsafe fn mark_instance(h: HWND) {
+    let m = instance_mark();
+    if m != 0 {
+        let _ = SetPropW(h, INSTANCE_PROP, HANDLE(m as *mut _));
+    }
+}
+
+/// 自分と同じ範囲の窓か
+pub unsafe fn same_instance(h: HWND) -> bool {
+    GetPropW(h, INSTANCE_PROP).0 as usize == instance_mark()
+}
+
+const INSTANCE_PROP: PCWSTR = w!("nvimgui_instance");
+
+/// トレイの窓のクラス名 (範囲ごとに別)
+pub fn tray_class() -> windows::core::HSTRING {
+    match instance_tag() {
+        Some(t) => format!("neovim-wingui-tray-{t}").into(),
+        None => "neovim-wingui-tray".into(),
+    }
+}
+/// 待機ウィンドウから: 表示されたので次を用意してほしい
+pub const WM_STANDBY_TAKEN: u32 = 0x8000 + 4; // WM_APP + 4
+const WM_TRAYICON: u32 = 0x8000 + 5;
+const TIMER_CHECK: usize = 1;
+const CMD_NEW: usize = 1;
+const CMD_CONFIG: usize = 2;
+const CMD_EXIT: usize = 3;
+/// 待機ウィンドウの目印 (ウィンドウのプロパティ)
+pub const STANDBY_PROP: PCWSTR = w!("nvimgui_standby");
+const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+/// 自動開始の登録名 (HKCU の Run の値の名前)。テストでは NVIMGUI_RUN_VALUE で別の名前にして本物に触れない
+fn run_value() -> String {
+    std::env::var("NVIMGUI_RUN_VALUE").unwrap_or_else(|_| "neovim-wingui".into())
+}
+
+struct Tray {
+    /// 最後に待機ウィンドウを起動した時刻とそのプロセス
+    spawned: Option<(std::time::Instant, std::process::Child)>,
+    /// 表示される前に終わった待機ウィンドウの数 (続けて落ちるなら作り直しを控える)
+    failures: u32,
+    taskbar_created: u32,
+    /// 読んだときの設定ファイルの更新時刻 (変わったら待機ウィンドウを作り直す)
+    cfg_mtime: Option<std::time::SystemTime>,
+}
+
+thread_local! {
+    static TRAY: RefCell<Option<Tray>> = const { RefCell::new(None) };
+}
+
+/// 待機ウィンドウ (neovim-wingui クラスで目印付き) を探す
+pub unsafe fn find_standby() -> Option<HWND> {
+    let mut after = HWND::default();
+    loop {
+        let h = FindWindowExW(None, after, w!("neovim-wingui"), None).ok()?;
+        if h.0.is_null() {
+            return None;
+        }
+        if !GetPropW(h, STANDBY_PROP).0.is_null() && same_instance(h) {
+            return Some(h);
+        }
+        after = h;
+    }
+}
+
+fn exe() -> std::path::PathBuf {
+    std::env::current_exe().unwrap_or_default()
+}
+
+/// 設定ファイルが変わっていたら読み直す: [tray] enabled = false なら終了、そうでなければ
+/// 待機ウィンドウを作り直す (フォントなどを新しい設定で用意し直す)
+unsafe fn check_config(hwnd: HWND) {
+    let now = cfg_mtime();
+    let changed = TRAY.with(|t| {
+        let mut t = t.borrow_mut();
+        let Some(t) = t.as_mut() else { return false };
+        if t.cfg_mtime == now {
+            return false;
+        }
+        t.cfg_mtime = now;
+        t.failures = 0;
+        true
+    });
+    if !changed {
+        return;
+    }
+    let (cfg, _) = config::load();
+    if autostart_enabled() != cfg.wants_autostart() {
+        set_autostart(cfg.wants_autostart());
+    }
+    if !cfg.tray {
+        quit(hwnd);
+        return;
+    }
+    while let Some(h) = find_standby() {
+        let _ = RemovePropW(h, STANDBY_PROP);
+        let _ = PostMessageW(h, WM_CLOSE, WPARAM(0), LPARAM(0));
+    }
+    TRAY.with(|t| {
+        if let Some(t) = t.borrow_mut().as_mut() {
+            t.spawned = None;
+        }
+    });
+}
+
+unsafe fn ensure_standby() {
+    if find_standby().is_some() {
+        return;
+    }
+    TRAY.with(|t| {
+        let mut t = t.borrow_mut();
+        let Some(t) = t.as_mut() else { return };
+        if let Some((at, child)) = &mut t.spawned {
+            match child.try_wait() {
+                // まだ起動中 (窓ができる前): 待つ
+                Ok(None) if at.elapsed().as_secs() < 60 => return,
+                // 目印のある窓ができる前に終わった: 失敗として数える
+                Ok(Some(_)) => t.failures += 1,
+                _ => {}
+            }
+            let Some(delay) = standby::respawn_delay_secs(t.failures) else { return };
+            if at.elapsed().as_secs() < delay {
+                return;
+            }
+        }
+        let home = dirs::home_dir().unwrap_or_default();
+        if let Ok(c) = std::process::Command::new(exe()).arg("--standby").current_dir(home).spawn() {
+            t.spawned = Some((std::time::Instant::now(), c));
+        }
+    });
+}
+
+fn cfg_mtime() -> Option<std::time::SystemTime> {
+    std::fs::metadata(config::path()).and_then(|m| m.modified()).ok()
+}
+
+pub fn tray_window() -> Option<HWND> {
+    unsafe { FindWindowW(&tray_class(), None).ok().filter(|h| !h.0.is_null()) }
+}
+
+/// 設定 ([tray] enabled / autostart) に合わせる: 有効なら常駐を始め、自動開始を登録・解除する。
+/// 普通に起動したウィンドウから呼ぶ (登録の確認は reg.exe を使うので裏のスレッドで)
+pub fn sync_with_config(cfg: &config::Config) {
+    // やめるほうはトレイ自身が設定ファイルの変更を見て終わる (ここで止めると、別の設定ファイルで
+    // 起動したウィンドウ (テストなど) が本物のトレイを止めてしまう)
+    if cfg.tray && tray_window().is_none() {
+        let home = dirs::home_dir().unwrap_or_default();
+        let _ = std::process::Command::new(exe()).arg("--tray").current_dir(home).spawn();
+    }
+    let want = cfg.wants_autostart();
+    std::thread::spawn(move || {
+        if autostart_enabled() != want {
+            set_autostart(want);
+        }
+    });
+}
+
+/// 設定ファイルをメモ帳で開く (なければ既定値で作る)
+pub fn open_config() {
+    config::create_if_missing();
+    let _ = std::process::Command::new("notepad.exe").arg(config::path()).spawn();
+}
+
+pub fn autostart_enabled() -> bool {
+    std::process::Command::new("reg")
+        .args(["query", RUN_KEY, "/v", &run_value()])
+        .creation_flags_no_window()
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+pub fn set_autostart(on: bool) {
+    let mut c = std::process::Command::new("reg");
+    if on {
+        c.args(["add", RUN_KEY, "/v", &run_value(), "/t", "REG_SZ", "/f", "/d", &format!("\"{}\" --tray", exe().display())]);
+    } else {
+        c.args(["delete", RUN_KEY, "/v", &run_value(), "/f"]);
+    }
+    let _ = c.creation_flags_no_window().output();
+}
+
+trait NoWindow {
+    fn creation_flags_no_window(&mut self) -> &mut Self;
+}
+impl NoWindow for std::process::Command {
+    fn creation_flags_no_window(&mut self) -> &mut Self {
+        use std::os::windows::process::CommandExt;
+        self.creation_flags(0x0800_0000)
+    }
+}
+
+unsafe fn icon_data(hwnd: HWND) -> NOTIFYICONDATAW {
+    let hinst: HINSTANCE = windows::Win32::System::LibraryLoader::GetModuleHandleW(None).unwrap_or_default().into();
+    let mut nid = NOTIFYICONDATAW {
+        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: 1,
+        uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
+        uCallbackMessage: WM_TRAYICON,
+        hIcon: LoadIconW(hinst, PCWSTR(1 as *const u16)).unwrap_or_default(),
+        ..Default::default()
+    };
+    let tip: Vec<u16> = "neovim-wingui".encode_utf16().collect();
+    nid.szTip[..tip.len()].copy_from_slice(&tip);
+    nid
+}
+
+unsafe fn show_menu(hwnd: HWND) {
+    let Ok(menu) = CreatePopupMenu() else { return };
+    let _ = AppendMenuW(menu, MF_STRING, CMD_NEW, w!("新しいウィンドウ(&N)"));
+    let _ = AppendMenuW(menu, MF_STRING, CMD_CONFIG, w!("設定ファイルを開く(&S)"));
+    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+    let _ = AppendMenuW(menu, MF_STRING, CMD_EXIT, w!("終了(&X)"));
+    let mut pt = POINT::default();
+    let _ = GetCursorPos(&mut pt);
+    // メニューの外をクリックしたら閉じるように、先に前面にする
+    let _ = SetForegroundWindow(hwnd);
+    let _ = TrackPopupMenu(menu, TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, None);
+    let _ = PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0));
+    let _ = DestroyMenu(menu);
+}
+
+unsafe fn quit(hwnd: HWND) {
+    // 待機ウィンドウ (まだ誰も使っていない) は閉じる。表示中のウィンドウはそのまま
+    while let Some(h) = find_standby() {
+        let _ = RemovePropW(h, STANDBY_PROP);
+        let _ = PostMessageW(h, WM_CLOSE, WPARAM(0), LPARAM(0));
+    }
+    let nid = icon_data(hwnd);
+    let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
+    let _ = DestroyWindow(hwnd);
+}
+
+unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let taskbar_created = TRAY.with(|t| t.borrow().as_ref().map(|t| t.taskbar_created).unwrap_or(0));
+    match msg {
+        WM_TRAYICON => {
+            match (lparam.0 & 0xffff) as u32 {
+                WM_LBUTTONDBLCLK => {
+                    let _ = std::process::Command::new(exe()).spawn();
+                }
+                WM_RBUTTONUP | WM_CONTEXTMENU => show_menu(hwnd),
+                _ => {}
+            }
+            LRESULT(0)
+        }
+        WM_COMMAND => {
+            match wparam.0 & 0xffff {
+                CMD_NEW => {
+                    let _ = std::process::Command::new(exe()).spawn();
+                }
+                CMD_CONFIG => open_config(),
+                CMD_EXIT => quit(hwnd),
+                _ => {}
+            }
+            LRESULT(0)
+        }
+        WM_STANDBY_TAKEN => {
+            // 使われた (表示された) ので失敗の数は戻し、すぐ次を用意する
+            TRAY.with(|t| {
+                if let Some(t) = t.borrow_mut().as_mut() {
+                    t.failures = 0;
+                    t.spawned = None;
+                }
+            });
+            ensure_standby();
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            if wparam.0 == TIMER_CHECK {
+                check_config(hwnd);
+                ensure_standby();
+            }
+            LRESULT(0)
+        }
+        // アップデート・アンインストール (Restart Manager) やサインアウトで閉じるよう頼まれたとき
+        WM_CLOSE | WM_ENDSESSION if msg == WM_CLOSE || wparam.0 != 0 => {
+            quit(hwnd);
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            PostQuitMessage(0);
+            LRESULT(0)
+        }
+        // エクスプローラーが再起動したらアイコンを出し直す
+        m if m != 0 && m == taskbar_created => {
+            let nid = icon_data(hwnd);
+            let _ = Shell_NotifyIconW(NIM_ADD, &nid);
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+/// 動いているトレイを終わらせ、待機ウィンドウが閉じるまで待つ (インストーラーが exe を置き換える前・
+/// アンインストールの前に `--tray-exit` で呼ぶ)。最大 10 秒
+pub unsafe fn exit_running() {
+    if let Some(t) = tray_window() {
+        let _ = PostMessageW(t, WM_COMMAND, WPARAM(CMD_EXIT), LPARAM(0));
+    } else {
+        // トレイなしで残っている待機ウィンドウ
+        while let Some(h) = find_standby() {
+            let _ = RemovePropW(h, STANDBY_PROP);
+            let _ = PostMessageW(h, WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+    }
+    let t = std::time::Instant::now();
+    while t.elapsed().as_secs() < 10 {
+        if tray_window().is_none() && !any_hidden_wingui() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+/// 隠れている neovim-wingui の窓 (閉じかけの待機ウィンドウ) があるか
+unsafe fn any_hidden_wingui() -> bool {
+    let mut after = HWND::default();
+    while let Ok(h) = FindWindowExW(None, after, w!("neovim-wingui"), None) {
+        if h.0.is_null() {
+            return false;
+        }
+        if !IsWindowVisible(h).as_bool() && same_instance(h) {
+            return true;
+        }
+        after = h;
+    }
+    false
+}
+
+/// `--enable-tray` (インストーラーの「タスクトレイに待機」): 設定ファイルで有効にし、すぐ始める
+pub fn enable_from_installer() {
+    let _ = config::write_value("tray", "enabled", "true");
+    let _ = config::write_value("tray", "autostart", "true");
+    let (cfg, _) = config::load();
+    if cfg.tray && tray_window().is_none() {
+        let home = dirs::home_dir().unwrap_or_default();
+        let _ = std::process::Command::new(exe()).arg("--tray").current_dir(home).spawn();
+    }
+    // この後すぐ終わるので、自動開始の登録はここで待って済ませる
+    if autostart_enabled() != cfg.wants_autostart() {
+        set_autostart(cfg.wants_autostart());
+    }
+}
+
+/// トレイ常駐の本体。既に常駐していれば何もしない
+pub unsafe fn run() {
+    let class = tray_class();
+    if tray_window().is_some() {
+        return;
+    }
+    let hinst: HINSTANCE = windows::Win32::System::LibraryLoader::GetModuleHandleW(None).unwrap_or_default().into();
+    let wc = WNDCLASSW { lpfnWndProc: Some(tray_proc), hInstance: hinst, lpszClassName: PCWSTR(class.as_ptr()), ..Default::default() };
+    RegisterClassW(&wc);
+    let taskbar_created = RegisterWindowMessageW(w!("TaskbarCreated"));
+    // 設定で無効なら常駐しない (自動開始の登録が残っていたら消す)
+    let (cfg, _) = config::load();
+    if autostart_enabled() != cfg.wants_autostart() {
+        set_autostart(cfg.wants_autostart());
+    }
+    if !cfg.tray {
+        return;
+    }
+    TRAY.with(|t| *t.borrow_mut() = Some(Tray { spawned: None, failures: 0, taskbar_created, cfg_mtime: cfg_mtime() }));
+    let Ok(hwnd) = CreateWindowExW(Default::default(), &class, w!("neovim-wingui tray"), WINDOW_STYLE::default(), 0, 0, 0, 0, None, None, hinst, None) else {
+        return;
+    };
+    let nid = icon_data(hwnd);
+    let _ = Shell_NotifyIconW(NIM_ADD, &nid);
+    ensure_standby();
+    SetTimer(hwnd, TIMER_CHECK, 3000, None);
+    let mut msg = MSG::default();
+    while GetMessageW(&mut msg, None, 0, 0).into() {
+        let _ = TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+}
