@@ -72,6 +72,8 @@ impl Gui {
     /// (x, y) に窓を出し、nvim に args を渡して起動する
     fn launch(dir: &Path, tag: &str, x: i32, y: i32, args: &[&str]) -> Gui {
         let pipe = format!(r"\\.\pipe\nvimgui-e2e-{tag}-{}", std::process::id());
+        // タブを外に落として開く新しい窓の nvim も _vimrc を読まず、テストから話しかけられるようにする
+        let spawn_pipe = format!("{pipe}-spawn");
         let state = dir.join(format!("state-{tag}.json"));
         std::fs::write(&state, format!(r#"{{"x":{x},"y":{y},"w":1000,"h":500,"maximized":false}}"#)).unwrap();
         // 設定ファイルは空 (既定値)。ユーザーの neovim-wingui.ini を読まない
@@ -82,6 +84,7 @@ impl Gui {
             .env("NVIMGUI_STATE_FILE", &state)
             .env("NVIMGUI_CONFIG", &cfg)
             .env("NVIMGUI_RUN_VALUE", "neovim-wingui-e2e-test")
+            .env("NVIMGUI_SPAWN_NVIM_ARGS", format!("--clean --listen {spawn_pipe}"))
             .current_dir(dir)
             .arg("--new-window")
             .args(["--clean", "--listen", &pipe])
@@ -100,8 +103,12 @@ impl Gui {
     }
 
     fn try_expr(&self, e: &str) -> Option<String> {
-        let out = Command::new("nvim").args(["--clean", "--headless", "--server", &self.pipe, "--remote-expr", e]).output().ok()?;
-        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+        try_expr_on(&self.pipe, e)
+    }
+
+    /// タブを外に落として開いた新しい窓の nvim で式を評価する
+    fn spawned_expr(&self, e: &str) -> Option<String> {
+        try_expr_on(&format!("{}-spawn", self.pipe), e)
     }
 
     fn expr(&self, e: &str) -> String {
@@ -147,6 +154,11 @@ impl Gui {
         }
         let _ = self.child.kill();
     }
+}
+
+fn try_expr_on(pipe: &str, e: &str) -> Option<String> {
+    let out = Command::new("nvim").args(["--clean", "--headless", "--server", pipe, "--remote-expr", e]).output().ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
 /// タブバーの n 番目 (0 始まり) のタブの中ほど (幅 1000px の窓ではタブは 200px 幅、左端 4px、間 2px)
@@ -207,21 +219,97 @@ fn e2e_move_tab_to_other_window() {
 
 #[test]
 #[ignore]
-fn e2e_move_modified_tab_is_refused() {
+fn e2e_move_modified_tab_carries_changes() {
+    // 名前あり・未保存のタブ: 送り先で同じファイルとして開き、変更・未保存・undo の履歴を引き継ぐ
     let dir = tmpdir("modified");
     std::fs::write(dir.join("m1.txt"), "m1").unwrap();
     std::fs::write(dir.join("m2.txt"), "m2").unwrap();
     let a = Gui::launch(&dir, "modA", 100, 150, &["-p", "m1.txt", "m2.txt"]);
     let b = Gui::launch(&dir, "modB", 100, 750, &[]);
     wait_until("A のタブ 2 枚", 10, || (a.tab_names().len() == 2).then_some(()));
-    a.expr("execute('2tabnext | call setline(1, \"changed\")')");
+    a.expr("execute('2tabnext | call setline(1, \"changed\") | call append(1, \"日本語\")')");
     let (x, y) = tab_point(1);
     a.drag_tab(x, y, b.hwnd, 700, 10);
-    std::thread::sleep(Duration::from_millis(1500));
-    assert_eq!(a.tab_names(), ["m1.txt", "m2.txt"], "未保存なので移さない");
-    assert_eq!(b.expr("tabpagenr('$')"), "1");
-    assert_eq!(a.expr("getbufline('m2.txt', 1)[0]"), "changed", "変更も残る");
-    a.expr("execute('silent! %bwipeout!')");
+    wait_until("B が受け取る", 10, || (b.tab_names() == ["", "m2.txt"]).then_some(()));
+    wait_until("A から消える", 10, || (a.tab_names() == ["m1.txt"]).then_some(()));
+    assert_eq!(b.expr("join(getline(1, '$'), '|')"), "changed|日本語");
+    assert_eq!(b.expr("&modified"), "1", "未保存のまま");
+    // A ではバッファも閉じている (スワップが残らないので B で警告が出ない)
+    assert_eq!(a.expr(r#"bufexists(fnamemodify('m2.txt', ':p'))"#), "0");
+    // undo の履歴も移っている
+    b.expr("execute('silent normal! u')");
+    b.expr("execute('silent normal! u')");
+    assert_eq!(b.expr("join(getline(1, '$'), '|')"), "m2", "u で編集前に戻る");
+    assert_eq!(std::fs::read_to_string(dir.join("m2.txt")).unwrap(), "m2", "ファイルは書き換えない");
+    // 一時ファイルが残らない
+    let left: Vec<_> = std::fs::read_dir(std::env::temp_dir())
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with(&format!("neovim-wingui-{}-", a.child.id())))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+    b.expr("execute('silent! %bwipeout!')");
+    a.quit();
+    b.quit();
+}
+
+#[test]
+#[ignore]
+fn e2e_move_modified_tab_to_new_window() {
+    // 名前あり・未保存のタブを窓の外に落とす: 新しい窓で同じファイルとして開き、変更を引き継ぐ
+    let dir = tmpdir("modnew");
+    std::fs::write(dir.join("k1.txt"), "k1").unwrap();
+    std::fs::write(dir.join("k2.txt"), "k2").unwrap();
+    let a = Gui::launch(&dir, "modnewA", 100, 150, &["-p", "k1.txt", "k2.txt"]);
+    wait_until("A のタブ 2 枚", 10, || (a.tab_names().len() == 2).then_some(()));
+    a.expr("execute('2tabnext | call setline(1, \"edited\")')");
+    let before = all_windows();
+    let (x, y) = tab_point(1);
+    a.post(WM_LBUTTONDOWN, x, y);
+    a.post(WM_MOUSEMOVE, x + 20, y + 20);
+    a.post(WM_MOUSEMOVE, x + 30, 900);
+    a.post(WM_LBUTTONUP, x + 30, 900);
+    let new = wait_until("新しい窓", 15, || all_windows().into_iter().find(|h| !before.contains(h)));
+    wait_until("A から消える", 10, || (a.tab_names() == ["k1.txt"]).then_some(()));
+    wait_until("新しい窓が受け取る", 15, || {
+        a.spawned_expr("fnamemodify(bufname(), ':t') . '|' . getline(1) . '|' . &modified").filter(|s| s == "k2.txt|edited|1")
+    });
+    assert_eq!(a.spawned_expr("tabpagenr('$')").as_deref(), Some("1"), "空のタブを作らない");
+    let _ = a.spawned_expr("execute('silent! %bwipeout!')");
+    unsafe {
+        let _ = PostMessageW(new, WM_CLOSE, WPARAM(0), LPARAM(0));
+    }
+    a.quit();
+}
+
+#[test]
+#[ignore]
+fn e2e_move_tab_shown_elsewhere_leaves_read_only_view() {
+    // 同じバッファを他のタブにも表示している: 未保存の変更ごと移し、元の窓には読み取り専用の表示が残る。
+    // 送り先で保存すると、元の窓の表示もそれを読み直す。送り先で警告 (スワップ) は出ない
+    let dir = tmpdir("shared");
+    std::fs::write(dir.join("s1.txt"), "s1").unwrap();
+    std::fs::write(dir.join("s2.txt"), "s2").unwrap();
+    let a = Gui::launch(&dir, "sharedA", 100, 150, &["-p", "s1.txt", "s2.txt"]);
+    let b = Gui::launch(&dir, "sharedB", 100, 750, &[]);
+    wait_until("A のタブ 2 枚", 10, || (a.tab_names().len() == 2).then_some(()));
+    a.expr("execute('2tabnext | call setline(1, \"shared\") | tab split')");
+    wait_until("A のタブ 3 枚", 10, || (a.tab_names() == ["s1.txt", "s2.txt", "s2.txt"]).then_some(()));
+    let (x, y) = tab_point(2);
+    a.drag_tab(x, y, b.hwnd, 700, 10);
+    wait_until("B が受け取る", 10, || (b.tab_names() == ["", "s2.txt"]).then_some(()));
+    wait_until("A は 2 枚に", 10, || (a.tab_names() == ["s1.txt", "s2.txt"]).then_some(()));
+    assert!(common::owned_dialog(a.hwnd).is_none() && common::owned_dialog(b.hwnd).is_none(), "ダイアログは出ない");
+    assert_eq!(b.expr("getline(1) . '|' . &modified . '|' . &modifiable"), "shared|1|1");
+    assert_eq!(b.expr("v:swapcommand . execute('messages') =~# 'ATTENTION'"), "0", "スワップの警告は出ない");
+    // A の残った表示は読み取り専用のファイルの内容
+    assert_eq!(a.expr("execute('2tabnext') . getline(1) . '|' . &modified . '|' . &modifiable . '|' . &readonly"), "s2|0|0|1");
+    // B で保存すると、A の表示も読み直せる
+    b.expr("execute('write')");
+    std::thread::sleep(Duration::from_millis(1100));
+    a.expr("execute('silent! checktime')");
+    wait_until("A が読み直す", 10, || (a.expr("getline(1)") == "shared").then_some(()));
     a.quit();
     b.quit();
 }

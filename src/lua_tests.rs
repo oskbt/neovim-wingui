@@ -109,7 +109,7 @@ fn take_tab_named_unmodified() {
       local r = nvimgui_take_tab(tab)
       ok('名前はフルパス', same_path(r[1], path('u.txt')))
       eq('未変更', r[2], false)
-      eq('移す前のタブ数', r[3], 2)
+      eq('最後のタブではない', r[3], false)
       eq('バッファを閉じた', r[4], true)
       eq('無名ではない', r[5], nil)
       ok('バッファが消える (スワップも消える)', not vim.api.nvim_buf_is_valid(buf) or vim.fn.buflisted(buf) == 0)
@@ -118,16 +118,178 @@ fn take_tab_named_unmodified() {
 }
 
 #[test]
-fn take_tab_modified_is_kept() {
+fn take_tab_modified_carries_text_and_undo() {
+    // 名前あり・未保存: 中身と undo の履歴を持っていき、バッファは閉じる (スワップも消える)
     lua_test(r#"
-      vim.cmd('edit ' .. vim.fn.fnameescape(write('m.txt', { 'x' })))
+      local p = write('m.txt', { 'x' })
+      vim.cmd('edit ' .. vim.fn.fnameescape(p))
+      vim.cmd('tabnew')
+      vim.cmd('edit ' .. vim.fn.fnameescape(write('m2.txt', { 'orig' })))
+      vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'changed', '日本語' })
+      local buf = vim.api.nvim_get_current_buf()
+      local swap = vim.fn.swapname(buf)
+      local undo = path('m2.undo')
+      local r = nvimgui_take_tab(vim.api.nvim_get_current_tabpage(), undo)
+      ok('名前', same_path(r[1], path('m2.txt')))
+      eq('変更あり', r[2], true)
+      eq('閉じた', r[4], true)
+      eq('中身', r[5], 'changed\n日本語')
+      ok('undo の履歴を書き出した', vim.fn.filereadable(undo) == 1)
+      ok('バッファが消える', not vim.api.nvim_buf_is_valid(buf) or vim.fn.buflisted(buf) == 0)
+      ok('スワップも消える', swap == '' or vim.fn.filereadable(swap) == 0)
+      eq('タブも閉じる', #vim.api.nvim_list_tabpages(), 1)
+      eq('ファイルは書き換えない', vim.fn.readfile(path('m2.txt')), { 'orig' })
+    "#);
+}
+
+#[test]
+fn take_tab_shown_elsewhere_leaves_read_only_view() {
+    // 他のタブにも表示している未保存のバッファ: 中身と undo を持っていき、残りの表示は読み取り専用の
+    // ファイルの内容 (保存済みの版) にする。スワップはやめる (送り先で警告が出ない)。移したタブだけ閉じる
+    lua_test(r#"
+      local p = write('ms.txt', { 'disk' })
+      local q = write('other.txt', { 'o' })
+      vim.cmd('edit ' .. vim.fn.fnameescape(q))
+      vim.cmd('vsplit ' .. vim.fn.fnameescape(p))
       vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'changed' })
       local buf = vim.api.nvim_get_current_buf()
-      local r = nvimgui_take_tab(vim.api.nvim_get_current_tabpage())
-      eq('変更あり', r[2], true)
-      eq('閉じない', r[4], false)
+      local swap = vim.fn.swapname(buf)
+      vim.cmd('tab split')
+      local undo = path('ms.undo')
+      local r = nvimgui_take_tab(vim.api.nvim_get_current_tabpage(), undo)
+      eq('処理した', r[4], true)
+      eq('最後のタブではない', r[3], false)
+      eq('中身', r[5], 'changed')
+      ok('undo の履歴を書き出した', vim.fn.filereadable(undo) == 1)
+      eq('移したタブだけ閉じる', { #vim.api.nvim_list_tabpages(), #vim.api.nvim_list_wins() }, { 1, 2 })
       ok('バッファは残る', vim.api.nvim_buf_is_loaded(buf))
-      eq('変更も残る', vim.api.nvim_buf_get_lines(buf, 0, -1, false), { 'changed' })
+      eq('ファイルの内容に戻る', vim.api.nvim_buf_get_lines(buf, 0, -1, false), { 'disk' })
+      eq('未変更', vim.bo[buf].modified, false)
+      eq('読み取り専用', { vim.bo[buf].readonly, vim.bo[buf].modifiable }, { true, false })
+      eq('スワップなし', vim.bo[buf].swapfile, false)
+      ok('スワップのファイルも消える', swap == '' or vim.fn.filereadable(swap) == 0)
+      eq('ファイルは書き換えない', vim.fn.readfile(p), { 'disk' })
+    "#);
+}
+
+#[test]
+fn read_only_view_follows_saves_elsewhere() {
+    // 読み取り専用で残した表示は、送り先で保存されたら読み直せる (autoread なら :checktime で自動、
+    // そうでなければ Vim の「ファイルが変更されました。読み込みますか？」)
+    lua_test(r#"
+      local p = write('f.txt', { 'v1' })
+      vim.cmd('edit ' .. vim.fn.fnameescape(p))
+      vim.cmd('tab split')
+      local buf = vim.api.nvim_get_current_buf()
+      nvimgui_take_tab(vim.api.nvim_get_current_tabpage(), path('f.undo'))
+      vim.o.autoread = true
+      vim.fn.writefile({ 'v2', 'saved elsewhere' }, p)
+      vim.cmd('sleep 1100m')
+      vim.cmd('silent! checktime')
+      eq('読み直す', vim.api.nvim_buf_get_lines(buf, 0, -1, false), { 'v2', 'saved elsewhere' })
+      eq('読み取り専用のまま', vim.bo[buf].modifiable, false)
+    "#);
+}
+
+#[test]
+fn take_tab_unnamed_shown_elsewhere() {
+    // 無名: 中身を持っていき、残りの表示は保存の対象にしない読み取り専用の写し (閉じるときに聞かれない)
+    lua_test(r#"
+      vim.cmd('tabnew')
+      vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'scratch' })
+      local buf = vim.api.nvim_get_current_buf()
+      vim.cmd('tab split')
+      local r = nvimgui_take_tab(vim.api.nvim_get_current_tabpage(), path('u.undo'))
+      eq('中身', r[5], 'scratch')
+      eq('写しは残る', vim.api.nvim_buf_get_lines(buf, 0, -1, false), { 'scratch' })
+      eq('保存の対象にしない', vim.bo[buf].buftype, 'nofile')
+      eq('読み取り専用', vim.bo[buf].modifiable, false)
+      eq('未保存の確認に出ない', nvimgui_modified(), {})
+    "#);
+}
+
+#[test]
+fn moving_back_reclaims_read_only_view() {
+    // 読み取り専用で残した表示のあるウィンドウへ、また移してきた: 編集できるバッファに戻って中身と undo を受け取る
+    lua_test(r#"
+      local p = write('back.txt', { 'disk' })
+      vim.cmd('edit ' .. vim.fn.fnameescape(p))
+      vim.cmd('normal! ccedited')
+      local want = vim.api.nvim_buf_get_lines(0, 0, -1, false)
+      local buf = vim.api.nvim_get_current_buf()
+      vim.cmd('tab split')
+      local undo = path('back.undo')
+      local r = nvimgui_take_tab(vim.api.nvim_get_current_tabpage(), undo)
+      eq('読み取り専用で残る', vim.bo[buf].modifiable, false)
+      -- (送り先で編集を続けて) 戻ってきた
+      nvimgui_receive_text(r[5], true, r[1], undo)
+      eq('同じバッファ', vim.api.nvim_get_current_buf(), buf)
+      eq('中身', vim.api.nvim_buf_get_lines(0, 0, -1, false), want)
+      eq('編集できる', { vim.bo.modifiable, vim.bo.readonly, vim.bo.swapfile }, { true, false, true })
+      eq('未保存', vim.bo.modified, true)
+      vim.cmd('silent normal! u')
+      eq('undo も戻る', vim.api.nvim_buf_get_lines(0, 0, -1, false), { 'disk' })
+      vim.cmd('silent! %bwipeout!')
+    "#);
+}
+
+#[test]
+fn moving_back_unmodified_reclaims_read_only_view() {
+    // 未変更のタブを移して (読み取り専用で残り)、名前だけで戻ってきた: 編集できる状態に戻る
+    lua_test(r#"
+      local p = write('back2.txt', { 'disk' })
+      vim.cmd('edit ' .. vim.fn.fnameescape(p))
+      vim.cmd('tab split')
+      local buf = vim.api.nvim_get_current_buf()
+      local r = nvimgui_take_tab(vim.api.nvim_get_current_tabpage(), path('b2.undo'))
+      eq('名前だけ', r[5], nil)
+      vim.fn.writefile({ 'saved there' }, p)
+      nvimgui_receive_tab(r[1])
+      eq('同じバッファ', vim.api.nvim_get_current_buf(), buf)
+      eq('編集できる', { vim.bo.modifiable, vim.bo.readonly, vim.bo.swapfile }, { true, false, true })
+      eq('ファイルを読み直す', vim.api.nvim_buf_get_lines(0, 0, -1, false), { 'saved there' })
+    "#);
+}
+
+#[test]
+fn modified_named_round_trip_keeps_undo() {
+    // 送る側で取り出した名前あり・未保存のバッファを受け取る側で開き直す:
+    // 同じファイル名・同じ中身・未保存のまま、u で編集前に戻せる
+    lua_test(r#"
+      local p = write('rt 100% #.txt', { 'one', 'two' })
+      vim.cmd.edit({ args = { write('first.txt', { 'f' }) }, magic = { file = false } })
+      vim.cmd.tabnew({ args = { p }, magic = { file = false } })
+      vim.cmd('normal! ggdd')
+      vim.cmd('normal! Gothree')
+      local want = vim.api.nvim_buf_get_lines(0, 0, -1, false)
+      local undo = path('rt.undo')
+      local r = nvimgui_take_tab(vim.api.nvim_get_current_tabpage(), undo)
+      eq('閉じた', r[4], true)
+      nvimgui_receive_text(r[5], true, r[1], undo)
+      eq('タブが増える', #vim.api.nvim_list_tabpages(), 2)
+      ok('同じファイル', same_path(bufname(), p))
+      eq('中身', vim.api.nvim_buf_get_lines(0, 0, -1, false), want)
+      eq('未保存のまま', vim.bo.modified, true)
+      ok('undo のファイルは消す', vim.fn.filereadable(undo) == 0)
+      vim.cmd('silent normal! u')
+      vim.cmd('silent normal! u')
+      eq('u で編集前に戻る', vim.api.nvim_buf_get_lines(0, 0, -1, false), { 'one', 'two' })
+      eq('ファイルは書き換えない', vim.fn.readfile(p), { 'one', 'two' })
+      vim.cmd('silent! %bwipeout!')
+    "#);
+}
+
+#[test]
+fn receive_named_text_into_current_buffer() {
+    // 新しいウィンドウ (--text-file) のとき: 現在のバッファでファイルを開いて中身を入れる。undo のファイルがなくてもよい
+    lua_test(r#"
+      local p = write('cur.txt', { 'disk' })
+      nvimgui_receive_text('a\nb', false, p, path('none.undo'))
+      eq('タブは増えない', #vim.api.nvim_list_tabpages(), 1)
+      ok('同じファイル', same_path(bufname(), p))
+      eq('中身', vim.api.nvim_buf_get_lines(0, 0, -1, false), { 'a', 'b' })
+      eq('未保存扱い', vim.bo.modified, true)
+      vim.cmd('silent! %bwipeout!')
     "#);
 }
 
@@ -145,24 +307,11 @@ fn take_tab_unnamed_carries_text() {
 }
 
 #[test]
-fn take_tab_buffer_shown_elsewhere_is_not_deleted() {
-    lua_test(r#"
-      local p = write('s.txt', { 's' })
-      vim.cmd('edit ' .. vim.fn.fnameescape(p))
-      vim.cmd('tab split')
-      local buf = vim.api.nvim_get_current_buf()
-      local r = nvimgui_take_tab(vim.api.nvim_get_current_tabpage())
-      eq('他のタブで表示中なので閉じない', r[4], false)
-      ok('バッファは残る', vim.api.nvim_buf_is_loaded(buf))
-    "#);
-}
-
-#[test]
 fn take_last_tab() {
     lua_test(r#"
       vim.cmd('edit ' .. vim.fn.fnameescape(write('last.txt', { 'z' })))
       local r = nvimgui_take_tab(vim.api.nvim_get_current_tabpage())
-      eq('タブ 1 枚', r[3], 1)
+      eq('最後のタブ (ウィンドウを閉じる)', r[3], true)
       eq('閉じた', r[4], true)
       eq('タブは残る (空バッファ)', #vim.api.nvim_list_tabpages(), 1)
       eq('空バッファ', bufname(), '')

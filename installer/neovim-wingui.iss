@@ -2,7 +2,7 @@
 ; ビルド: ISCC.exe installer\neovim-wingui.iss  (リポジトリのルートで、先に cargo build --release)
 
 #define MyAppName "neovim-wingui"
-#define MyAppVersion "1.0.0"
+#define MyAppVersion "1.0.1"
 #define MyAppPublisher "oskbt"
 #define MyAppURL "https://github.com/oskbt/neovim-wingui"
 #define MyAppExeName "neovim-wingui.exe"

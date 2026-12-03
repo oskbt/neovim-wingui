@@ -20,7 +20,7 @@ gvim handled all of these. I wanted to enjoy Neovim on Windows too, so I built t
 - **Real scrollbars**: drag the thumb. One per split window, right next to it
 - **Real mouse**: wheel and clicks are sent with `nvim_input_mouse` as mouse events, never translated into keys
 - **Inline IME**: composition text is drawn at the cursor, in insert mode and on the command line (IMM32)
-- **Browser-style tab bar**: numbered tabs, full path on hover, tabs shrink and then wrap to extra rows when they do not fit. Drag a tab to reorder it, onto another window to move it, or anywhere else to spawn a new window, and a window that runs out of tabs closes itself
+- **Browser-style tab bar**: numbered tabs, full path on hover, tabs shrink and then wrap to extra rows when they do not fit. Drag a tab to reorder it, onto another window to move it, or anywhere else to spawn a new window (unsaved changes and undo history come along; if the buffer is also shown in other tabs, those stay as read-only views that reload when the moved copy is saved), and a window that runs out of tabs closes itself
 - **Pre-launch (tray standby)**: keeps a hidden window with Neovim and your plugins already loaded, so opening a window does not wait for startup (see below)
 - **Single instance**: double-clicking a file opens it in the window you already have (`--new-window` to force a new one)
 - **Drag and drop**: a dropped file opens in the pane you dropped it on
@@ -142,7 +142,6 @@ Run the tests with `cargo test --release` (the Lua side is checked with `nvim --
 
 - Windows only. There is no plan to port it
 - In buffers with many folds or wrapped lines, the scrollbar thumb position is an approximation based on line numbers
-- A tab with a named buffer that has unsaved changes cannot be moved to another window (save it first)
 - With the Windows Japanese layout setting, the <code>`</code> key of a US keyboard is taken by the IME as Hankaku/Zenkaku
 - `:popup` menus, `ext_cmdline` and the other extended UIs are not used
 

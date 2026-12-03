@@ -50,3 +50,29 @@ pub fn my_windows() -> Vec<HWND> {
 pub fn my_standbys() -> Vec<HWND> {
     my_windows().into_iter().filter(|&h| unsafe { !GetPropW(h, w!("nvimgui_standby")).0.is_null() }).collect()
 }
+
+/// その窓が持ち主のダイアログ (MessageBox)
+pub fn owned_dialog(owner: HWND) -> Option<HWND> {
+    unsafe {
+        let mut after = HWND::default();
+        loop {
+            let h = FindWindowExW(None, after, w!("#32770"), None).ok()?;
+            if h.0.is_null() {
+                return None;
+            }
+            if GetWindow(h, GW_OWNER).ok() == Some(owner) {
+                return Some(h);
+            }
+            after = h;
+        }
+    }
+}
+
+/// MessageBox の本文
+pub fn dialog_text(dlg: HWND) -> String {
+    unsafe {
+        let mut buf = [0u16; 4096];
+        let n = GetDlgItemTextW(dlg, 0xFFFF, &mut buf) as usize;
+        String::from_utf16_lossy(&buf[..n])
+    }
+}

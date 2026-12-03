@@ -126,7 +126,8 @@ struct App {
     /// タブのドラッグ中のマウス位置 (クライアント座標。挿入位置の目印用)
     tab_drag_at: Option<POINT>,
     /// ドロップ後、nvim にタブの情報を問い合わせ中 (request id, 対象タブ, ドロップ先)
-    tab_drop_pending: Option<(u64, Value, TabDrop)>,
+    /// タブのドロップ: (問い合わせの id, タブ, 送り先, 一時ファイルの元の名前 (.undo などを足して使う))
+    tab_drop_pending: Option<(u64, Value, TabDrop, String)>,
     /// モードレス選択 (gvim の modeless-selection): 開始セル, 終了セル, ドラッグ中か
     sel: Option<((i64, i64), (i64, i64), bool)>,
     /// 閉じる手順の途中
@@ -261,6 +262,22 @@ unsafe fn send_copydata(hwnd: HWND, kind: usize, files: &[String]) -> bool {
     SendMessageW(hwnd, WM_COPYDATA, WPARAM(0), LPARAM(&cds as *const _ as isize)).0 != 0
 }
 
+/// 移すバッファの中身を別ウィンドウへ送るときの形: 名前 (無名なら空) \n undo の履歴のファイル \n 中身
+fn text_payload(name: &str, undo: &str, text: &str) -> String {
+    format!("{name}\n{undo}\n{text}")
+}
+
+/// タブを外に落として開く新しいウィンドウの nvim に足す引数 (テスト用: --clean --listen など。ふだんは空)
+fn spawn_nvim_args() -> Vec<String> {
+    std::env::var("NVIMGUI_SPAWN_NVIM_ARGS").map(|s| s.split_whitespace().map(|a| a.to_string()).collect()).unwrap_or_default()
+}
+
+/// text_payload の逆: (名前, undo の履歴のファイル, 中身)
+fn parse_text_payload(p: &str) -> (&str, &str, &str) {
+    let mut it = p.splitn(3, '\n');
+    (it.next().unwrap_or(""), it.next().unwrap_or(""), it.next().unwrap_or(""))
+}
+
 /// 「名前を付けて保存」ダイアログ (IFileSaveDialog)。キャンセルなら None
 unsafe fn save_file_dialog(owner: HWND) -> Option<String> {
     use windows::Win32::System::Com::*;
@@ -354,10 +371,7 @@ unsafe fn activate_standby(hwnd: HWND, a: standby::Activate) {
         }
         app.open_files(&a.files, -1, -1);
         if let Some(f) = &a.text_file {
-            if let Ok(text) = std::fs::read_to_string(f) {
-                let _ = std::fs::remove_file(f);
-                app.set_text_in_current(&text);
-            }
+            app.receive_text_file(f);
         }
     });
     let st = initial_placement(a.pos);
@@ -621,11 +635,8 @@ fn main() {
                 app.show_config_warnings();
             }
             if let Some(f) = &text_file {
-                // 別ウィンドウから移された無名バッファの中身を現在のバッファに入れ、一時ファイルは消す
-                if let Ok(text) = std::fs::read_to_string(f) {
-                    let _ = std::fs::remove_file(f);
-                    app.set_text_in_current(&text);
-                }
+                // 別ウィンドウから移されたバッファの中身を現在のバッファに入れ、一時ファイルは消す
+                app.receive_text_file(f);
             }
             log(&format!("attached {cols}x{rows}"));
         });
@@ -739,39 +750,86 @@ if nvimgui_opts.wsl_fix ~= false then
     end,
   })
 end
--- タブを別ウィンドウへ移す (送る側): タブの情報を返し、移せるならバッファを先に閉じてスワップを消す。
--- 名前あり・未変更なら、他で表示していない限りバッファを閉じる (タブの唯一のウィンドウなのでタブも閉じる。
--- 最後のタブなら空バッファに置き換わる)。無名バッファは中身ごと持っていく。
--- 戻り値 { 名前 (フルパス), 変更あり, 移す前のタブ数, 閉じたか, 無名なら中身 }
-function _G.nvimgui_take_tab(tab)
+-- タブを別ウィンドウへ移す (送る側): タブの情報を返し、タブを閉じる。
+-- 無名バッファと未保存のバッファは中身ごと持っていき、undo の履歴を undo (ファイルのパス) に書き出す。
+-- バッファは、このタブ以外に表示していなければ閉じる (スワップも消える。最後のタブなら空バッファに置き換わる)。
+-- 他のウィンドウにも表示していれば、それらは読み取り専用の表示として残す: スワップをやめ (送り先で警告が出ない)、
+-- 名前があればファイルの内容に戻す (未保存の変更は送り先へ行く)。無名なら中身はそのまま、保存の対象にしない。
+-- 戻り値 { 名前 (フルパス), 変更あり, このウィンドウを閉じるか (最後のタブを出した), 処理したか, 持っていく中身 }
+function _G.nvimgui_take_tab(tab, undo)
   local win = vim.api.nvim_tabpage_get_win(tab)
   local buf = vim.api.nvim_win_get_buf(win)
   local name = vim.api.nvim_buf_get_name(buf)
   if name ~= '' then name = vim.fn.fnamemodify(name, ':p') end
   local modified = vim.bo[buf].modified
-  local ntabs = #vim.api.nvim_list_tabpages()
-  local deleted = false
-  local text = nil
   local shown = false
   for _, w in ipairs(vim.api.nvim_list_wins()) do
     if w ~= win and vim.api.nvim_win_get_buf(w) == buf then shown = true end
   end
-  if name == '' then
+  local text = nil
+  if name == '' or modified then
     text = table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), '\n')
-    if not shown then vim.api.nvim_buf_delete(buf, { force = true }) deleted = true end
-  elseif not modified then
-    if not shown then vim.api.nvim_buf_delete(buf, {}) deleted = true end
+    if undo then
+      pcall(vim.api.nvim_buf_call, buf, function() vim.cmd('silent wundo! ' .. vim.fn.fnameescape(undo)) end)
+    end
   end
-  return { name, modified, ntabs, deleted, text }
+  if not shown then
+    local last = #vim.api.nvim_list_tabpages() == 1
+    vim.api.nvim_buf_delete(buf, { force = true })
+    return { name, modified, last, true, text }
+  end
+  vim.api.nvim_buf_call(buf, function()
+    vim.bo.swapfile = false
+    if name ~= '' then
+      if modified then vim.cmd('silent edit!') end
+    else
+      vim.bo.buftype = 'nofile'
+    end
+    vim.bo.readonly = true
+    vim.bo.modifiable = false
+    vim.b.nvimgui_ro = true
+  end)
+  -- 他に表示しているウィンドウがあるので、このウィンドウは最後のウィンドウではない (閉じられる)
+  vim.api.nvim_win_close(win, true)
+  return { name, modified, false, true, text }
+end
+-- 移して読み取り専用で残した表示 (nvimgui_take_tab) が、また移されてきた: 編集できる状態に戻し、ファイルを読み直す
+local function reclaim(name)
+  if name == nil or name == '' then return end
+  local full = vim.fs.normalize(vim.fn.fnamemodify(name, ':p')):lower()
+  for _, b in ipairs(vim.api.nvim_list_bufs()) do
+    if vim.b[b].nvimgui_ro and vim.fs.normalize(vim.api.nvim_buf_get_name(b)):lower() == full then
+      vim.b[b].nvimgui_ro = nil
+      vim.bo[b].modifiable = true
+      vim.bo[b].readonly = false
+      vim.bo[b].swapfile = true
+      vim.api.nvim_buf_call(b, function() vim.cmd('silent! edit!') end)
+    end
+  end
 end
 -- タブを受け取る側: ファイルを新しいタブで開く (% # などを展開しない)
 function _G.nvimgui_receive_tab(...)
-  for _, f in ipairs({ ... }) do vim.cmd.tabnew({ args = { f }, magic = { file = false } }) end
+  for _, f in ipairs({ ... }) do
+    reclaim(f)
+    vim.cmd.tabnew({ args = { f }, magic = { file = false } })
+  end
 end
--- 無名バッファの中身を受け取る (newtab なら新しいタブに。未保存の扱いのまま)
-function _G.nvimgui_receive_text(text, newtab)
-  if newtab then vim.cmd('tabnew') end
+-- 移されたバッファの中身を受け取る (newtab なら新しいタブに。未保存の扱いのまま)。
+-- name があればそのファイルを開いてから中身を置き換える。undo (ファイル) があれば undo の履歴も戻して消す
+function _G.nvimgui_receive_text(text, newtab, name, undo)
+  reclaim(name)
+  if name and name ~= '' then
+    vim.cmd[newtab and 'tabnew' or 'edit']({ args = { name }, magic = { file = false } })
+  elseif newtab then
+    vim.cmd('tabnew')
+  end
   vim.api.nvim_buf_set_lines(0, 0, -1, false, vim.split(text, '\n', { plain = true }))
+  if undo and undo ~= '' and vim.fn.filereadable(undo) == 1 then
+    -- 中身が書き出したときと同じなので、その undo の履歴を読める
+    pcall(vim.cmd, 'silent rundo ' .. vim.fn.fnameescape(undo))
+    vim.fn.delete(undo)
+  end
+  vim.bo.modified = true
 end
 -- GUI からの指示: 画面セル (row, col) にあるウィンドウでファイルを開く (ドロップ用)。
 -- どのウィンドウにも当たらなければ現在のウィンドウ。
@@ -1093,83 +1151,94 @@ impl App {
     /// タブをドロップした: そのタブのバッファ情報を nvim に問い合わせる (応答で続きをやる)
     fn begin_tab_drop(&mut self, idx: usize, target: TabDrop) {
         let Some((handle, _)) = self.grid.tabs.get(idx) else { return };
-        // 移せる (名前あり・未変更) なら、他で表示していない限りバッファを先に閉じてスワップを消す。
-        // タブの唯一のウィンドウだったのでタブも一緒に閉じる (最後のタブなら空バッファに置き換わる)。
+        let handle = handle.clone();
+        // 送る前にタブを閉じ、バッファのスワップを消しておく (送り先で警告が出ないように)。
+        // 中身を持っていくときの一時ファイル (中身・名前・undo の履歴)
+        let tmp = std::env::temp_dir()
+            .join(format!("neovim-wingui-{}-{}.txt", std::process::id(), START.get().map(|s| s.elapsed().as_millis()).unwrap_or(0)))
+            .to_string_lossy()
+            .into_owned();
         let lua = "return nvimgui_take_tab(...)";
-        let id = self.rpc.request("nvim_exec_lua", vec![Value::from(lua), Value::Array(vec![handle.clone()])]);
-        self.tab_drop_pending = Some((id, handle.clone(), target));
+        let id = self.rpc.request(
+            "nvim_exec_lua",
+            vec![Value::from(lua), Value::Array(vec![handle.clone(), Value::from(format!("{tmp}.undo"))])],
+        );
+        self.tab_drop_pending = Some((id, handle, target, tmp));
     }
 
     /// begin_tab_drop の応答: 移せるなら送り先へ渡してこのウィンドウのタブを閉じる
-    fn finish_tab_drop(&mut self, handle: Value, target: TabDrop, res: &Value) {
+    fn finish_tab_drop(&mut self, target: TabDrop, tmp: String, res: &Value) {
         let arr = res.as_array().cloned().unwrap_or_default();
         let name = arr.first().and_then(|v| v.as_str()).unwrap_or("").to_string();
-        let modified = arr.get(1).and_then(|v| v.as_bool()).unwrap_or(false);
-        let ntabs = arr.get(2).and_then(|v| v.as_i64()).unwrap_or(1);
-        let deleted = arr.get(3).and_then(|v| v.as_bool()).unwrap_or(false);
+        let last = arr.get(2).and_then(|v| v.as_bool()).unwrap_or(false);
+        let taken = arr.get(3).and_then(|v| v.as_bool()).unwrap_or(false);
         let text = arr.get(4).and_then(|v| v.as_str()).map(|t| t.to_string());
-        if name.is_empty() && text.is_none() {
+        let undo = format!("{tmp}.undo");
+        if !taken || (name.is_empty() && text.is_none()) {
+            let _ = std::fs::remove_file(&undo);
             self.echo_warn("neovim-wingui: このタブは別ウィンドウへ移せません");
-            return;
-        }
-        if !name.is_empty() && modified {
-            self.echo_warn("neovim-wingui: 未保存の変更があるので移せません (保存してから)");
             return;
         }
         let sent = unsafe {
             match (&text, target) {
-                (Some(t), TabDrop::Window(h)) => send_copydata(HWND(h as *mut _), COPYDATA_OPEN_TEXT, std::slice::from_ref(t)),
+                (Some(t), TabDrop::Window(h)) => {
+                    send_copydata(HWND(h as *mut _), COPYDATA_OPEN_TEXT, &[text_payload(&name, &undo, t)])
+                }
                 (Some(t), TabDrop::New(x, y)) => {
-                    // 中身を一時ファイルに書き、新しいプロセスに読ませる
-                    let tmp = std::env::temp_dir().join(format!("neovim-wingui-{}-{}.txt", std::process::id(), START.get().map(|s| s.elapsed().as_millis()).unwrap_or(0)));
+                    // 中身 (と名前) を一時ファイルに書き、新しいプロセスに読ませる
                     let exe = std::env::current_exe().unwrap_or_default();
                     std::fs::write(&tmp, t).is_ok()
-                        && std::process::Command::new(exe).arg("--new-window").arg(format!("--pos={x},{y}")).arg(format!("--text-file={}", tmp.display())).spawn().is_ok()
+                        && (name.is_empty() || std::fs::write(format!("{tmp}.name"), &name).is_ok())
+                        && std::process::Command::new(exe).arg("--new-window").arg(format!("--pos={x},{y}")).arg(format!("--text-file={tmp}")).args(spawn_nvim_args()).spawn().is_ok()
                 }
                 (None, TabDrop::Window(h)) => send_copydata(HWND(h as *mut _), COPYDATA_OPEN_TAB, &[name.clone()]),
                 (None, TabDrop::New(x, y)) => {
                     let exe = std::env::current_exe().unwrap_or_default();
-                    std::process::Command::new(exe).arg("--new-window").arg(format!("--pos={x},{y}")).arg(&name).spawn().is_ok()
+                    std::process::Command::new(exe).arg("--new-window").arg(format!("--pos={x},{y}")).args(spawn_nvim_args()).arg(&name).spawn().is_ok()
                 }
             }
         };
         if !sent {
             self.echo_warn("neovim-wingui: 送り先のウィンドウが受け付けませんでした");
-            if deleted {
-                // 先に閉じてしまったので開き直す
-                match &text {
-                    Some(t) => {
-                        if ntabs > 1 {
-                            self.rpc.notify("nvim_command", vec![Value::from("tabnew")]);
-                        }
-                        self.set_text_in_current(t);
-                    }
-                    None => self.rpc.notify("nvim_cmd", vec![
-                        Value::Map(vec![(Value::from("cmd"), Value::from(if ntabs <= 1 { "edit" } else { "tabnew" })), (Value::from("args"), Value::Array(vec![Value::from(name)])), (Value::from("magic"), Value::Map(vec![(Value::from("file"), Value::from(false))]))]),
-                        Value::Map(vec![]),
-                    ]),
-                }
+            // 先に閉じてしまったので開き直す (読み取り専用で残した表示も元に戻る)
+            match &text {
+                Some(t) => self.receive_text(t, !last, &name, &undo),
+                None if last => self.rpc.notify("nvim_cmd", vec![
+                    Value::Map(vec![(Value::from("cmd"), Value::from("edit")), (Value::from("args"), Value::Array(vec![Value::from(name)])), (Value::from("magic"), Value::Map(vec![(Value::from("file"), Value::from(false))]))]),
+                    Value::Map(vec![]),
+                ]),
+                None => self.rpc.notify("nvim_exec_lua", vec![Value::from("nvimgui_receive_tab(...)"), Value::Array(vec![Value::from(name)])]),
             }
+            let _ = std::fs::remove_file(&tmp);
+            let _ = std::fs::remove_file(format!("{tmp}.name"));
             return;
         }
-        if ntabs <= 1 {
+        if last {
             // 最後のタブを出したらこのウィンドウは空になるので閉じる
             self.rpc.notify("nvim_command", vec![Value::from("confirm qall")]);
-        } else if !deleted {
-            // 他でも表示中のバッファだったのでタブだけ閉じる
-            self.rpc.request(
-                "nvim_exec_lua",
-                vec![
-                    Value::from("local n = vim.api.nvim_tabpage_get_number(...) vim.cmd(n .. 'tabclose')"),
-                    Value::Array(vec![handle]),
-                ],
-            );
         }
     }
 
-    /// 現在のバッファの中身を text に置き換える (無名バッファの移動用。modified のままにする)
-    fn set_text_in_current(&self, text: &str) {
-        self.rpc.notify("nvim_exec_lua", vec![Value::from("nvimgui_receive_text(...)"), Value::Array(vec![Value::from(text), Value::from(false)])]);
+    /// 移されたバッファの中身を受け取る (newtab でなければ現在のバッファに。未保存のまま)。
+    /// name があればそのファイルとして開き、undo の履歴 (ファイル) があれば戻す
+    fn receive_text(&self, text: &str, newtab: bool, name: &str, undo: &str) {
+        self.rpc.notify(
+            "nvim_exec_lua",
+            vec![
+                Value::from("nvimgui_receive_text(...)"),
+                Value::Array(vec![Value::from(text), Value::from(newtab), Value::from(name), Value::from(undo)]),
+            ],
+        );
+    }
+
+    /// 新しいウィンドウに移された中身 (--text-file。名前は .name、undo の履歴は .undo) を受け取り、一時ファイルを消す
+    fn receive_text_file(&self, f: &str) {
+        let Ok(text) = std::fs::read_to_string(f) else { return };
+        let _ = std::fs::remove_file(f);
+        let name_file = format!("{f}.name");
+        let name = std::fs::read_to_string(&name_file).unwrap_or_default();
+        let _ = std::fs::remove_file(&name_file);
+        self.receive_text(&text, false, &name, &format!("{f}.undo"));
     }
 
     /// いまコマンドラインモードか (nvim がマウスを受け取らないので、ドラッグは画面の文字選択に使う)
@@ -1482,10 +1551,10 @@ impl App {
                     if self.on_close_response(id, &_res) {
                         continue;
                     }
-                    if matches!(self.tab_drop_pending, Some((pid, _, _)) if pid == id) {
-                        let (_, handle, target) = self.tab_drop_pending.take().unwrap();
+                    if matches!(self.tab_drop_pending, Some((pid, _, _, _)) if pid == id) {
+                        let (_, _, target, tmp) = self.tab_drop_pending.take().unwrap();
                         if let Ok(v) = &_res {
-                            self.finish_tab_drop(handle, target, v);
+                            self.finish_tab_drop(target, tmp, v);
                         }
                     }
                     if self.drag_pending == Some(id) {
@@ -2148,9 +2217,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             if cds.dwData == COPYDATA_OPEN_TEXT {
                 log("copydata text");
-                with_app(|a| {
-                    a.rpc.notify("nvim_exec_lua", vec![Value::from("nvimgui_receive_text(...)"), Value::Array(vec![Value::from(payload.as_str()), Value::from(true)])]);
-                });
+                let (name, undo, text) = parse_text_payload(&payload);
+                with_app(|a| a.receive_text(text, true, name, undo));
                 let _ = SetForegroundWindow(hwnd);
                 return LRESULT(1);
             }
@@ -2269,6 +2337,20 @@ mod tests {
 
     fn v(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()
+    }
+
+    // ===== タブを移すときに送る中身 =====
+
+    #[test]
+    fn text_payload_round_trip() {
+        // 中身の改行やパスの記号はそのまま (名前と undo のファイルは改行を含まない)
+        for (name, undo, text) in [
+            ("", r"C:\t\a.txt.undo", "line1\n\nline3\n"),
+            (r"C:\x y\100% #a.txt", r"C:\t\b.txt.undo", ""),
+            (r"\\wsl.localhost\U\日本語.txt", "", "a\r\nb\n\n"),
+        ] {
+            assert_eq!(parse_text_payload(&text_payload(name, undo, text)), (name, undo, text));
+        }
     }
 
     // ===== GUI 独自の引数 (--new-window / --pos / --text-file) =====

@@ -92,23 +92,6 @@ fn standby_count() -> usize {
     common::my_standbys().len()
 }
 
-/// その窓が持ち主のダイアログ (MessageBox)
-fn owned_dialog(owner: HWND) -> Option<HWND> {
-    unsafe {
-        let mut after = HWND::default();
-        loop {
-            let h = FindWindowExW(None, after, w!("#32770"), None).ok()?;
-            if h.0.is_null() {
-                return None;
-            }
-            if GetWindow(h, GW_OWNER).ok() == Some(owner) {
-                return Some(h);
-            }
-            after = h;
-        }
-    }
-}
-
 fn run_registered() -> bool {
     Command::new("reg").args(["query", RUN_KEY, "/v", RUN_VALUE]).output().map(|o| o.status.success()).unwrap_or(false)
 }
@@ -244,7 +227,7 @@ fn e2e_ini_missing_font_and_bad_lines_warn() {
     let dir = tmpdir("cfg-bad");
     // ないフォント名は飛ばして次の候補を使う。書き間違いは Windows のダイアログで知らせる
     let g = Gui::launch(&dir, "bad", "[font]\nname = NoSuchFont123, Consolas\nsize = big\n[nope]\nx = 1\n");
-    let dlg = wait_until("書き間違いのダイアログ", 10, || owned_dialog(g.hwnd));
+    let dlg = wait_until("書き間違いのダイアログ", 10, || common::owned_dialog(g.hwnd));
     let text = unsafe {
         let mut buf = [0u16; 2048];
         let n = GetDlgItemTextW(dlg, 0xFFFF, &mut buf) as usize; // MessageBox の本文
@@ -259,7 +242,7 @@ fn e2e_ini_missing_font_and_bad_lines_warn() {
         // OK だけのメッセージボックスはボタンの ID が IDOK でないので、閉じる (Esc と同じ) で閉じる
         PostMessageW(dlg, WM_CLOSE, WPARAM(0), LPARAM(0)).unwrap();
     }
-    wait_until("ダイアログが閉じる", 5, || owned_dialog(g.hwnd).is_none().then_some(()));
+    wait_until("ダイアログが閉じる", 5, || common::owned_dialog(g.hwnd).is_none().then_some(()));
     // nvim 側は「Press ENTER」(hit-enter) で止まっていない。フォントは見つかった Consolas (サイズは既定)
     assert_eq!(g.expr("mode(1)"), "n");
     assert_eq!(g.expr("&guifont"), "NoSuchFont123,Consolas");
