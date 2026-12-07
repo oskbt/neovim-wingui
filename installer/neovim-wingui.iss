@@ -2,7 +2,7 @@
 ; ビルド: ISCC.exe installer\neovim-wingui.iss  (リポジトリのルートで、先に cargo build --release)
 
 #define MyAppName "neovim-wingui"
-#define MyAppVersion "1.0.1"
+#define MyAppVersion "1.0.2"
 #define MyAppPublisher "oskbt"
 #define MyAppURL "https://github.com/oskbt/neovim-wingui"
 #define MyAppExeName "neovim-wingui.exe"
@@ -103,7 +103,7 @@ Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChang
 
 [UninstallRun]
 ; タスクトレイ待機の自動開始 (neovim-wingui.ini の [tray] autostart で本体がタスクスケジューラに登録する) を消す
-Filename: "{sys}\schtasks.exe"; Parameters: "/delete /tn neovim-wingui /f"; Flags: runhidden runasoriginaluser; RunOnceId: "DelAutostartTask"
+Filename: "{sys}\schtasks.exe"; Parameters: "/delete /tn neovim-wingui /f"; Flags: runhidden; RunOnceId: "DelAutostartTask"
 
 [Code]
 // 動いているタスクトレイ待機を終わらせる (exe が使用中だと置き換え・削除できない)。
