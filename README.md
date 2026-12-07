@@ -102,6 +102,8 @@ With many plugins Neovim can take seconds to start. Pick "Stay in the notificati
 A normal launch (including double-clicking a file) hands its working directory and files to that window, shows it, and the tray immediately prepares the next one.
 
 - Start it by hand with `neovim-wingui.exe --tray`. Double-click the tray icon for a new window
+- `autostart = true` registers a Task Scheduler task that runs at log on (named `neovim-wingui`). Unlike the Startup (Run key) entries, it starts right after you sign in
+- If no standby window is ready and a window starts normally, it shows a "starting" notice in the middle until Neovim finishes loading
 - Launches with Neovim options such as `-d` start normally, because those options only work at startup
 - The standby Neovim starts in your home directory and `:cd`s to the launch directory when shown
 - Editing the settings file makes the tray rebuild the standby window; `enabled = false` makes the tray exit

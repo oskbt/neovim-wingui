@@ -50,8 +50,10 @@ const CMD_CONFIG: usize = 2;
 const CMD_EXIT: usize = 3;
 /// 待機ウィンドウの目印 (ウィンドウのプロパティ)
 pub const STANDBY_PROP: PCWSTR = w!("nvimgui_standby");
+/// 1.0.1 までの自動開始の登録先。Windows はここに登録したアプリをサインインから数分遅らせて起動するので、
+/// その間に開くと待機ウィンドウが間に合わない。今はタスクスケジューラの「ログオン時」で登録し、ここは消すだけ
 const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
-/// 自動開始の登録名 (HKCU の Run の値の名前)。テストでは NVIMGUI_RUN_VALUE で別の名前にして本物に触れない
+/// 自動開始の登録名 (タスクスケジューラのタスク名・旧 Run の値の名前)。テストでは NVIMGUI_RUN_VALUE で別の名前にして本物に触れない
 fn run_value() -> String {
     std::env::var("NVIMGUI_RUN_VALUE").unwrap_or_else(|_| "neovim-wingui".into())
 }
@@ -107,9 +109,7 @@ unsafe fn check_config(hwnd: HWND) {
         return;
     }
     let (cfg, _) = config::load();
-    if autostart_enabled() != cfg.wants_autostart() {
-        set_autostart(cfg.wants_autostart());
-    }
+    sync_autostart(cfg.wants_autostart());
     if !cfg.tray {
         quit(hwnd);
         return;
@@ -170,11 +170,7 @@ pub fn sync_with_config(cfg: &config::Config) {
         let _ = std::process::Command::new(exe()).arg("--tray").current_dir(home).spawn();
     }
     let want = cfg.wants_autostart();
-    std::thread::spawn(move || {
-        if autostart_enabled() != want {
-            set_autostart(want);
-        }
-    });
+    std::thread::spawn(move || sync_autostart(want));
 }
 
 /// 設定ファイルをメモ帳で開く (なければ既定値で作る)
@@ -183,7 +179,24 @@ pub fn open_config() {
     let _ = std::process::Command::new("notepad.exe").arg(config::path()).spawn();
 }
 
-pub fn autostart_enabled() -> bool {
+/// 自動開始の登録を設定 (want) に合わせる。旧方式 (Run キー) の登録が残っていれば消す
+pub fn sync_autostart(want: bool) {
+    let (task, run) = (task_exists(), run_key_exists());
+    if want != task || run {
+        set_autostart(want);
+    }
+}
+
+fn task_exists() -> bool {
+    std::process::Command::new("schtasks")
+        .args(["/query", "/tn", &run_value()])
+        .creation_flags_no_window()
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+fn run_key_exists() -> bool {
     std::process::Command::new("reg")
         .args(["query", RUN_KEY, "/v", &run_value()])
         .creation_flags_no_window()
@@ -192,14 +205,36 @@ pub fn autostart_enabled() -> bool {
         .unwrap_or(false)
 }
 
-pub fn set_autostart(on: bool) {
-    let mut c = std::process::Command::new("reg");
-    if on {
-        c.args(["add", RUN_KEY, "/v", &run_value(), "/t", "REG_SZ", "/f", "/d", &format!("\"{}\" --tray", exe().display())]);
-    } else {
-        c.args(["delete", RUN_KEY, "/v", &run_value(), "/f"]);
+/// サインインしたユーザー (DOMAIN\name)。ログオン時のタスクは自分だけを対象にすれば管理者権限なしで作れる
+fn user_id() -> String {
+    let name = std::env::var("USERNAME").unwrap_or_default();
+    match std::env::var("USERDOMAIN") {
+        Ok(d) if !d.is_empty() => format!("{d}\\{name}"),
+        _ => name,
     }
-    let _ = c.creation_flags_no_window().output();
+}
+
+/// 自動開始を登録・解除する。登録はタスクスケジューラの「ログオン時」のタスク (Run キーと違い、
+/// サインイン直後に遅れずに始まる)。旧方式の Run キーの登録はどちらの場合も消す
+pub fn set_autostart(on: bool) {
+    let _ = std::process::Command::new("reg").args(["delete", RUN_KEY, "/v", &run_value(), "/f"]).creation_flags_no_window().output();
+    if !on {
+        let _ = std::process::Command::new("schtasks").args(["/delete", "/tn", &run_value(), "/f"]).creation_flags_no_window().output();
+        return;
+    }
+    let xml = standby::logon_task_xml(&user_id(), &exe().to_string_lossy());
+    // schtasks /xml は UTF-16 (BOM 付き) のファイルを読む
+    let path = std::env::temp_dir().join(format!("neovim-wingui-task-{}.xml", std::process::id()));
+    let bytes: Vec<u8> = std::iter::once(0xfeffu16).chain(xml.encode_utf16()).flat_map(|c| c.to_le_bytes()).collect();
+    if std::fs::write(&path, bytes).is_ok() {
+        let _ = std::process::Command::new("schtasks")
+            .args(["/create", "/tn", &run_value(), "/xml"])
+            .arg(&path)
+            .arg("/f")
+            .creation_flags_no_window()
+            .output();
+    }
+    let _ = std::fs::remove_file(&path);
 }
 
 trait NoWindow {
@@ -361,9 +396,7 @@ pub fn enable_from_installer() {
         let _ = std::process::Command::new(exe()).arg("--tray").current_dir(home).spawn();
     }
     // この後すぐ終わるので、自動開始の登録はここで待って済ませる
-    if autostart_enabled() != cfg.wants_autostart() {
-        set_autostart(cfg.wants_autostart());
-    }
+    sync_autostart(cfg.wants_autostart());
 }
 
 /// トレイ常駐の本体。既に常駐していれば何もしない
@@ -378,9 +411,7 @@ pub unsafe fn run() {
     let taskbar_created = RegisterWindowMessageW(w!("TaskbarCreated"));
     // 設定で無効なら常駐しない (自動開始の登録が残っていたら消す)
     let (cfg, _) = config::load();
-    if autostart_enabled() != cfg.wants_autostart() {
-        set_autostart(cfg.wants_autostart());
-    }
+    sync_autostart(cfg.wants_autostart());
     if !cfg.tray {
         return;
     }

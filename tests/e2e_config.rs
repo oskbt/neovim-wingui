@@ -92,11 +92,18 @@ fn standby_count() -> usize {
     common::my_standbys().len()
 }
 
+/// 自動開始のタスク (タスクスケジューラ) が登録されているか
 fn run_registered() -> bool {
+    Command::new("schtasks").args(["/query", "/tn", RUN_VALUE]).output().map(|o| o.status.success()).unwrap_or(false)
+}
+
+/// 旧方式 (1.0.1 まで) の Run キーの登録があるか
+fn run_key_registered() -> bool {
     Command::new("reg").args(["query", RUN_KEY, "/v", RUN_VALUE]).output().map(|o| o.status.success()).unwrap_or(false)
 }
 
 fn run_unregister() {
+    let _ = Command::new("schtasks").args(["/delete", "/tn", RUN_VALUE, "/f"]).output();
     let _ = Command::new("reg").args(["delete", RUN_KEY, "/v", RUN_VALUE, "/f"]).output();
 }
 
@@ -313,15 +320,20 @@ fn e2e_ini_tray_on_off_and_autostart() {
     assert!(!run_registered(), "enabled でなければ自動開始は登録しない");
     g.quit();
 
-    // 2. enabled = true: 普通に起動するとトレイが始まり、待機ウィンドウを用意する。autostart = true で登録される
+    // 2. enabled = true: 普通に起動するとトレイが始まり、待機ウィンドウを用意する。autostart = true で
+    //    ログオン時のタスクとして登録される。旧方式 (Run キー) の登録が残っていれば消す
+    let st = Command::new("reg").args(["add", RUN_KEY, "/v", RUN_VALUE, "/t", "REG_SZ", "/d", "old", "/f"]).output().unwrap();
+    assert!(st.status.success());
     let ini = "[tray]\nenabled = true\nautostart = true\n";
     let g = Gui::launch(&dir, "on", ini);
     wait_until("トレイが始まる", 10, tray_window);
     wait_until("待機ウィンドウ", 20, || (standby_count() == 1).then_some(()));
     wait_until("自動開始の登録", 10, || run_registered().then_some(()));
-    let out = Command::new("reg").args(["query", RUN_KEY, "/v", RUN_VALUE]).output().unwrap();
+    wait_until("旧方式の登録が消える", 10, || (!run_key_registered()).then_some(()));
+    let out = Command::new("schtasks").args(["/query", "/tn", RUN_VALUE, "/xml"]).output().unwrap();
     let v = String::from_utf8_lossy(&out.stdout).to_string();
-    assert!(v.contains("--tray") && v.to_lowercase().contains("neovim-wingui.exe"), "{v}");
+    assert!(v.contains("<Arguments>--tray</Arguments>") && v.to_lowercase().contains("neovim-wingui.exe"), "{v}");
+    assert!(v.contains("<LogonTrigger>") && v.contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"), "{v}");
 
     // 3. autostart = false に書き換えると、トレイが気付いて登録を消す (トレイは続く)
     let cfg = dir.join("on.ini");

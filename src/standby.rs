@@ -84,6 +84,32 @@ pub fn respawn_delay_secs(recent_failures: u32) -> Option<u64> {
     }
 }
 
+/// 自動開始のタスク (タスクスケジューラ、ログオン時に `exe --tray`) の定義 XML。
+/// - トリガーを自分のログオンだけにする (全ユーザーだと作るのに管理者権限が要る)
+/// - 実行時間の上限なし (既定の 72 時間で止められない)、電源 (バッテリー) で止めない
+/// - 優先度 5 = 通常 (既定の 7 は「通常以下」で、待機ウィンドウの nvim まで遅くなる)
+pub fn logon_task_xml(user: &str, exe: &str) -> String {
+    let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
+    let (user, exe) = (esc(user), esc(exe));
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>neovim-wingui: タスクトレイに待機する (neovim-wingui.ini の [tray] autostart)</Description></RegistrationInfo>
+  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{user}</UserId></LogonTrigger></Triggers>
+  <Principals><Principal id="Author"><UserId>{user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>5</Priority>
+  </Settings>
+  <Actions Context="Author"><Exec><Command>{exe}</Command><Arguments>--tray</Arguments></Exec></Actions>
+</Task>
+"#
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -136,6 +162,14 @@ mod tests {
     fn decode_ignores_garbage() {
         let a = decode("cwd\tC:\\\nbogus\nzzz\tq\npos\tx,y\nfile\tf");
         assert_eq!(a, Activate { cwd: "C:\\".into(), files: v(&["f"]), ..Default::default() });
+    }
+
+    #[test]
+    fn logon_task_xml_escapes_and_limits_to_user() {
+        let x = logon_task_xml(r"PC\a&b", r"C:\Program Files\<x>\neovim-wingui.exe");
+        assert!(x.contains(r"<UserId>PC\a&amp;b</UserId></LogonTrigger>"), "{x}");
+        assert!(x.contains(r"<Command>C:\Program Files\&lt;x&gt;\neovim-wingui.exe</Command><Arguments>--tray</Arguments>"), "{x}");
+        assert!(x.contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>") && x.contains("<Priority>5</Priority>"));
     }
 
     #[test]

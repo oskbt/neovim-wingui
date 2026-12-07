@@ -93,13 +93,17 @@ Root: HKA; Subkey: "Software\Classes\Directory\Background\shell\neovim-wingui"; 
 Root: HKA; Subkey: "Software\Classes\Directory\Background\shell\neovim-wingui\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" --new-window"; Tasks: contextmenu
 ; ユーザー PATH に追加 (重複しないよう Code で確認)
 Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; ValueData: "{olddata};{app}"; Tasks: addtopath; Check: NeedsAddPath(ExpandConstant('{app}'))
-; タスクトレイ待機の自動開始 (neovim-wingui.ini の [tray] autostart で本体が登録する) をアンインストールで消す
+; タスクトレイ待機の自動開始の旧方式 (1.0.1 まで、Run キー) の登録をアンインストールで消す
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "neovim-wingui"; Flags: uninsdeletevalue dontcreatekey
 
 [Run]
 ; タスクトレイ待機: 設定ファイルで有効にしてすぐ始める (インストールした本人の設定に書く)
 Filename: "{app}\{#MyAppExeName}"; Parameters: "--enable-tray"; Tasks: tray; Flags: runasoriginaluser runhidden waituntilterminated
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+
+[UninstallRun]
+; タスクトレイ待機の自動開始 (neovim-wingui.ini の [tray] autostart で本体がタスクスケジューラに登録する) を消す
+Filename: "{sys}\schtasks.exe"; Parameters: "/delete /tn neovim-wingui /f"; Flags: runhidden runasoriginaluser; RunOnceId: "DelAutostartTask"
 
 [Code]
 // 動いているタスクトレイ待機を終わらせる (exe が使用中だと置き換え・削除できない)。

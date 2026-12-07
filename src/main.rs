@@ -143,6 +143,9 @@ struct App {
     cfg: config::Config,
     /// その書き間違い (まだ知らせていないもの)
     cfg_warn: Vec<String>,
+    /// nvim の起動 (init.vim・プラグインの読み込み) が終わるまでの「読み込み中」表示。
+    /// attach 直後に送ったリクエストの id: nvim は起動処理を終えてから応答するので、応答が来たら消す
+    loading: Option<Loading>,
 }
 
 thread_local! {
@@ -159,6 +162,22 @@ const COPYDATA_OPEN_FILES: usize = 0x4e47_4f46; // 'NGOF'
 const COPYDATA_OPEN_TAB: usize = 0x4e47_4f54; // 'NGOT'
 /// WM_COPYDATA: 名前のないバッファの中身を新しいタブとして受け取る
 const COPYDATA_OPEN_TEXT: usize = 0x4e47_5458; // 'NGTX'
+struct Loading {
+    id: u64,
+    /// タスクトレイ待機が有効なのに待機ウィンドウがなく、普通に起動した (その理由も見せる)
+    no_standby: bool,
+}
+
+impl Loading {
+    fn lines(&self) -> Vec<&'static str> {
+        let mut v = vec!["nvim を起動しています… (init.vim・プラグインを読み込み中)"];
+        if self.no_standby {
+            v.push("タスクトレイの待機ウィンドウがまだ用意できていないため、普通に起動しています");
+        }
+        v
+    }
+}
+
 /// WM_COPYDATA: 待機ウィンドウを表示させる (中身は standby::encode)
 const COPYDATA_ACTIVATE: usize = 0x4e47_4143; // 'NGAC'
 /// 別ウィンドウからの問い合わせ: スクリーン座標 (lparam = x | y<<16) がタブバー上なら 1
@@ -454,6 +473,8 @@ fn main() {
         let raw: Vec<String> = raw.into_iter().filter(|a| a != "--standby").collect();
         let (mut args, new_window, pos, text_file) = split_gui_args(raw);
         let (cfg, cfg_warn) = config::load();
+        // 待機ウィンドウを使えたはずの起動なのに、使えずに普通に起動するか (読み込み中の表示で理由も見せる)
+        let mut no_standby = false;
         if !standby_mode {
             // [tray] enabled に合わせてトレイ待機を始める・やめる (自動開始の登録も合わせる)
             tray::sync_with_config(&cfg);
@@ -468,6 +489,7 @@ fn main() {
             // 事前起動の待機ウィンドウがあれば、それを表示させて終わる (nvim の起動を待たずに済む)
             let cwd = std::env::current_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
             if let Some(req) = standby::request(&args, pos, text_file.clone(), &cwd).filter(|_| cfg.tray) {
+                no_standby = true;
                 if let Some(h) = tray::find_standby() {
                     let mut pid = 0u32;
                     GetWindowThreadProcessId(h, Some(&mut pid));
@@ -586,6 +608,7 @@ fn main() {
                 standby: standby_mode,
                 cfg: cfg.clone(),
                 cfg_warn,
+                loading: None,
             })
         });
         // [window] columns / lines があればその大きさにする
@@ -629,7 +652,9 @@ fn main() {
             app.attached = true;
             // nvimgui_* 関数を定義する。以下で使うので先に送る (nvim は受け取った順に処理する)
             let lua_opts = Value::Map(vec![(Value::from("wsl_fix"), Value::from(app.cfg.wsl_fix))]);
-            app.rpc.request("nvim_exec_lua", vec![Value::from(SETUP_LUA), Value::Array(vec![lua_opts])]);
+            let id = app.rpc.request("nvim_exec_lua", vec![Value::from(SETUP_LUA), Value::Array(vec![lua_opts])]);
+            // この応答は nvim が起動処理を終えてから返る。それまで「読み込み中」を出す
+            app.loading = Some(Loading { id, no_standby });
             // 設定ファイルの書き間違いは、窓が見えたときにダイアログで知らせる (待機ウィンドウは表示されたとき)
             if !app.standby {
                 app.show_config_warnings();
@@ -1548,6 +1573,11 @@ impl App {
                 }
                 Msg::Response(id, _res) => {
                     if let Err(e) = &_res { log(&format!("response {id} error {e}")); }
+                    if self.loading.as_ref().is_some_and(|l| l.id == id) {
+                        log("nvim ready");
+                        self.loading = None;
+                        need_paint = true;
+                    }
                     if self.on_close_response(id, &_res) {
                         continue;
                     }
@@ -1723,8 +1753,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 let bars = a.bars();
                 let tabbar = a.tab_layout();
                 let sel = a.sel_range();
+                let notice = a.loading.as_ref().map(|l| l.lines()).unwrap_or_default();
                 let App { renderer, grid, preedit, .. } = a;
-                renderer.paint(hwnd, w, h, grid, preedit, &bars, &tabbar, sel);
+                renderer.paint(hwnd, w, h, grid, preedit, &bars, &tabbar, sel, &notice);
             });
             let _ = EndPaint(hwnd, &ps);
             LRESULT(0)
@@ -2326,7 +2357,8 @@ pub fn log(s: &str) {
     if let Ok(p) = std::env::var("NVIMGUI_LOG") {
         use std::io::Write;
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
-            let _ = writeln!(f, "{s}");
+            let ms = START.get().map(|t| t.elapsed().as_millis()).unwrap_or(0);
+            let _ = writeln!(f, "{ms:>6} {s}");
         }
     }
 }

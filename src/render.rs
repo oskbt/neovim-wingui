@@ -309,6 +309,7 @@ impl Renderer {
         bars: &[Bar],
         tabbar: &TabBar,
         sel: Option<((i64, i64), (i64, i64))>,
+        notice: &[&str],
     ) {
         if self.ensure_rt(hwnd, w, h).is_err() {
             return;
@@ -500,6 +501,7 @@ impl Renderer {
 
             rt.SetTransform(&windows::Foundation::Numerics::Matrix3x2::identity());
             self.paint_tab_tip(&rt, &brush, grid, w as f32, tabbar);
+            self.paint_notice(&rt, &brush, grid, w as f32, (h as f32) + tabbar.h, notice);
             if rt.EndDraw(None, None).is_err() {
                 self.rt = None;
                 self.brush = None;
@@ -615,6 +617,42 @@ impl Renderer {
         rt.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect, radiusX: 4.0, radiusY: 4.0 }, brush, 1.0, None);
         brush.SetColor(&color(fg));
         rt.DrawTextLayout(D2D_POINT_2F { x: x0 + pad, y: y0 + pad }, &layout, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    }
+}
+
+impl Renderer {
+    /// 窓の中央に、枠で囲んだお知らせ (起動中の表示など) を描く。lines が空なら何もしない
+    unsafe fn paint_notice(&self, rt: &ID2D1HwndRenderTarget, brush: &ID2D1SolidColorBrush, grid: &Grid, w: f32, h: f32, lines: &[&str]) {
+        if lines.is_empty() {
+            return;
+        }
+        let (bg, fg) = (grid.default_bg, grid.default_fg);
+        let pad = 14.0;
+        let layouts: Vec<_> = lines
+            .iter()
+            .filter_map(|l| {
+                let wide: Vec<u16> = l.encode_utf16().collect();
+                let layout = self.dw.CreateTextLayout(&wide, &self.formats[0], 100000.0, self.cell_h).ok()?;
+                let mut m = DWRITE_TEXT_METRICS::default();
+                let _ = layout.GetMetrics(&mut m);
+                Some((layout, m.widthIncludingTrailingWhitespace))
+            })
+            .collect();
+        let tw = layouts.iter().map(|l| l.1).fold(0.0f32, f32::max) + pad * 2.0;
+        let th = self.cell_h * layouts.len() as f32 + pad * 2.0;
+        let x0 = ((w - tw) / 2.0).max(0.0);
+        let y0 = ((h - th) / 2.0).max(0.0);
+        let rect = D2D_RECT_F { left: x0, top: y0, right: x0 + tw, bottom: y0 + th };
+        brush.SetColor(&color(blend(bg, fg, 0.08)));
+        rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect, radiusX: 6.0, radiusY: 6.0 }, brush);
+        brush.SetColor(&color(blend(bg, fg, 0.30)));
+        rt.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect, radiusX: 6.0, radiusY: 6.0 }, brush, 1.0, None);
+        for (i, (layout, _)) in layouts.iter().enumerate() {
+            // 2 行目以降 (補足) は薄く
+            brush.SetColor(&color(if i == 0 { fg } else { blend(bg, fg, 0.65) }));
+            let y = y0 + pad + self.cell_h * i as f32;
+            rt.DrawTextLayout(D2D_POINT_2F { x: x0 + pad, y }, layout, brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+        }
     }
 }
 
