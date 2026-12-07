@@ -2142,6 +2142,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         a.last_mouse_cell = (row, col);
                         a.rpc.input_mouse(b, "drag", &App::mods(), row, col);
                     }
+                } else if a.attached && (y as f32) >= a.tab_h() {
+                    // ポップアップメニューの上を動いたら nvim に知らせ、マウスの下の項目を選ばせる
+                    let (row, col) = a.cell_at(x, y);
+                    if (row, col) != a.last_mouse_cell {
+                        a.last_mouse_cell = (row, col);
+                        if a.grid.is_pmenu(row, col) {
+                            a.rpc.input_mouse("move", "", &App::mods(), row, col);
+                        }
+                    }
                 }
             });
             LRESULT(0)
@@ -2208,7 +2217,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         if App::sep_resizable_at(&b, pt.y) { IDC_SIZEWE } else { IDC_SIZEALL }
                     } else if a.on_hsep(pt.x, pt.y) {
                         IDC_SIZENS
-                    } else if (pt.y as f32) < a.tab_h() || a.in_margin(pt.x) || a.bar_at(pt.x, pt.y).is_some() {
+                    } else if (pt.y as f32) < a.tab_h()
+                        || a.in_margin(pt.x)
+                        || a.bar_at(pt.x, pt.y).is_some()
+                        || { let (r, c) = a.cell_at(pt.x, pt.y); a.grid.is_pmenu(r, c) }
+                    {
                         IDC_ARROW
                     } else {
                         IDC_IBEAM

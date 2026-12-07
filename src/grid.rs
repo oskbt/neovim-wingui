@@ -62,6 +62,8 @@ pub struct Grid {
     pub guifontwide: String,
     /// linespace (px)
     pub linespace: i64,
+    /// hl_group_set で知らされた Pmenu 系 (ポップアップメニュー) の属性 ID
+    pub pmenu_hl: HashMap<String, u64>,
     pub dirty: bool,
 }
 
@@ -84,6 +86,7 @@ impl Default for Grid {
             guifont: None,
             guifontwide: String::new(),
             linespace: 0,
+            pmenu_hl: HashMap::new(),
             dirty: false,
             tabs: Vec::new(),
             curtab: Value::Nil,
@@ -253,6 +256,12 @@ impl Grid {
                         }
                         self.dirty = true;
                     }
+                    "hl_group_set" => {
+                        let name = a[0].as_str().unwrap_or("");
+                        if name.starts_with("Pmenu") {
+                            self.pmenu_hl.insert(name.to_string(), a[1].as_u64().unwrap_or(0));
+                        }
+                    }
                     "flush" => flushed = true,
                     _ => {}
                 }
@@ -299,7 +308,56 @@ impl Grid {
         (fg, bg, sp, a)
     }
 
+    /// (row, col) のセルがポップアップメニュー (右クリックメニュー・補完候補) の一部か。
+    pub fn is_pmenu(&self, row: i64, col: i64) -> bool {
+        if row < 0 || col < 0 {
+            return false;
+        }
+        let Some(c) = self.cells.get(row as usize).and_then(|r| r.get(col as usize)) else { return false };
+        c.hl != 0 && self.pmenu_hl.values().any(|&id| id == c.hl)
+    }
+
     pub fn current_mode(&self) -> Option<&ModeInfo> {
         self.modes.get(self.mode_idx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ev(name: &str, args: Vec<Value>) -> Value {
+        Value::Array(vec![Value::from(name), Value::Array(args)])
+    }
+
+    #[test]
+    fn pmenu_cells_are_recognized_from_hl_group_set() {
+        let mut g = Grid::new();
+        g.resize(4, 2);
+        g.apply_redraw(&[
+            ev("hl_group_set", vec![Value::from("Pmenu"), Value::from(7)]),
+            ev("hl_group_set", vec![Value::from("PmenuSel"), Value::from(8)]),
+            ev("hl_group_set", vec![Value::from("Normal"), Value::from(9)]),
+            ev(
+                "grid_line",
+                vec![
+                    Value::from(1),
+                    Value::from(0),
+                    Value::from(0),
+                    Value::Array(vec![
+                        Value::Array(vec![Value::from("a"), Value::from(7)]),
+                        Value::Array(vec![Value::from("b"), Value::from(8)]),
+                        Value::Array(vec![Value::from("c"), Value::from(9)]),
+                    ]),
+                ],
+            ),
+        ]);
+        assert!(g.is_pmenu(0, 0));
+        assert!(g.is_pmenu(0, 1));
+        assert!(!g.is_pmenu(0, 2)); // Normal
+        assert!(!g.is_pmenu(0, 3)); // hl 0
+        assert!(!g.is_pmenu(1, 0));
+        assert!(!g.is_pmenu(-1, 0));
+        assert!(!g.is_pmenu(5, 5));
     }
 }
