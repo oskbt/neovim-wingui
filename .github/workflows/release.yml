@@ -1,0 +1,67 @@
+# タグ v<version> を push すると、ビルド・テストして、インストーラーと zip を「下書き」のリリースに添付する。
+# リリースノートを書いて (確かめて) から、GitHub のリリース画面で公開する。
+#   1. Cargo.toml の version を上げてコミット・push
+#   2. git tag v<version> && git push origin v<version>
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  # 手動実行は試し: リリースは作らず、できたファイルを Artifacts に残すだけ
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: タグと Cargo.toml の version が合っているか
+        if: github.event_name == 'push'
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          if ("v$v" -ne $env:GITHUB_REF_NAME) { throw "タグ $env:GITHUB_REF_NAME と Cargo.toml の version ($v) が違います" }
+      - name: Neovim を入れる (Lua 側のテスト用)
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'nvim-win64.zip'
+          Invoke-WebRequest https://github.com/neovim/neovim/releases/latest/download/nvim-win64.zip -OutFile $zip
+          Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP
+          Join-Path $env:RUNNER_TEMP 'nvim-win64\bin' | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+      - run: cargo test --release --bins
+      - name: Inno Setup を入れる (なければ)
+        shell: pwsh
+        run: |
+          if (-not (Get-Command ISCC.exe -ErrorAction SilentlyContinue) -and -not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+          }
+      - name: インストーラーと zip を作る
+        shell: pwsh
+        run: ./installer/build-release.ps1
+      - name: できたファイルを残す (手動実行のとき)
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v5
+        with:
+          name: dist
+          path: dist/neovim-wingui-*
+      - name: 下書きのリリースに添付する
+        if: github.event_name == 'push'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $v = $tag.Substring(1)
+          $files = @("dist/neovim-wingui-$v-setup.exe", "dist/neovim-wingui-$v-windows-x64.zip")
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            # 既にある (作り直し) なら差し替える
+            gh release upload $tag @files --clobber
+          } else {
+            gh release create $tag @files --draft --title "neovim-wingui $v" --generate-notes
+          }
+          if ($LASTEXITCODE -ne 0) { throw 'リリースへの添付に失敗しました' }

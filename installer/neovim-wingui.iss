@@ -1,8 +1,13 @@
 ﻿; neovim-wingui のインストーラー (Inno Setup 6)
-; ビルド: ISCC.exe installer\neovim-wingui.iss  (リポジトリのルートで、先に cargo build --release)
+; ビルド: installer\build-release.ps1 (exe・インストーラー・zip を dist\ に作る)。
+; これだけなら ISCC.exe installer\neovim-wingui.iss (リポジトリのルートで、先に cargo build --release)
 
 #define MyAppName "neovim-wingui"
-#define MyAppVersion "1.0.2"
+; バージョンは exe (Cargo.toml の version を build.rs が埋め込む) から読む。Cargo.toml だけ書き換えればよい
+#define MyAppVersion GetStringFileInfo(AddBackslash(SourcePath) + "..\target\release\neovim-wingui.exe", "ProductVersion")
+#if MyAppVersion == ""
+  #error target\release\neovim-wingui.exe からバージョンを読めません (先に cargo build --release)
+#endif
 #define MyAppPublisher "oskbt"
 #define MyAppURL "https://github.com/oskbt/neovim-wingui"
 #define MyAppExeName "neovim-wingui.exe"

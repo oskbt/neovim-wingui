@@ -140,7 +140,9 @@ cargo build --release
 .\target\release\neovim-wingui.exe
 ```
 
-インストーラーは [Inno Setup](https://jrsoftware.org/isinfo.php) で `installer\neovim-wingui.iss` をコンパイルします。
+インストーラーは [Inno Setup](https://jrsoftware.org/isinfo.php) で `installer\neovim-wingui.iss` をコンパイルします。`installer\build-release.ps1` で exe・インストーラー・zip をまとめて `dist\` に作れます。バージョンは `Cargo.toml` の version だけで決まります。
+
+リリースは GitHub Actions で作ります: `Cargo.toml` の version を上げて push し、タグ `v<version>` を push すると、ビルド・テストしてインストーラーと zip を下書きのリリースに添付します。リリースノートを書いてから Releases の画面で公開します。
 
 テストは `cargo test --release` (nvim があれば `nvim --clean` で Lua 側も、WSL があれば WSL 上のファイルの読み書きも確かめます)。
 実際にウィンドウを出す E2E テストは `cargo test --release -- --ignored --test-threads=1` です。

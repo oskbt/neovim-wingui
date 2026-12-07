@@ -139,7 +139,9 @@ cargo build --release
 .\target\release\neovim-wingui.exe
 ```
 
-The installer is built with [Inno Setup](https://jrsoftware.org/isinfo.php) from `installer\neovim-wingui.iss`.
+The installer is built with [Inno Setup](https://jrsoftware.org/isinfo.php) from `installer\neovim-wingui.iss`. `installer\build-release.ps1` builds the exe, the installer and the zip into `dist\`. The version comes from `Cargo.toml` only.
+
+Releases are built by GitHub Actions: bump `version` in `Cargo.toml` and push, then push a tag `v<version>`. The workflow builds and tests it and attaches the installer and the zip to a draft release; publish it from the Releases page after writing the notes.
 
 Run the tests with `cargo test --release` (the Lua side is checked with `nvim --clean` when Neovim is installed, and file I/O on WSL when WSL is). The end-to-end tests that open real windows run with `cargo test --release -- --ignored --test-threads=1`.
 

@@ -1,0 +1,28 @@
+# push・PR ごとにビルドと単体テスト (画面に窓を出す E2E テストは除く)
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Neovim を入れる (Lua 側のテスト用)
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'nvim-win64.zip'
+          Invoke-WebRequest https://github.com/neovim/neovim/releases/latest/download/nvim-win64.zip -OutFile $zip
+          Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP
+          Join-Path $env:RUNNER_TEMP 'nvim-win64\bin' | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+      - run: nvim --version
+      - run: cargo build --release
+      - run: cargo test --release --bins
