@@ -42,6 +42,9 @@ Grab a build from [Releases](https://github.com/oskbt/neovim-wingui/releases).
 - `neovim-wingui-<version>-setup.exe`: installer. Start menu entry, uninstaller, optional "Edit with neovim-wingui" in the file context menu, optional PATH entry. Works without admin rights
 - `neovim-wingui-<version>-windows-x64.zip`: just the exe. Put it anywhere
 
+The installer and the exe are not code-signed, so when you run a downloaded copy, Microsoft Defender SmartScreen may stop it with "Windows protected your PC". Click "More info" on that screen, then "Run anyway".
+For the zip, right-click it before extracting, choose Properties, and tick "Unblock" so the exe does not get the warning (or run `Unblock-File .\neovim-wingui-<version>-windows-x64.zip` in PowerShell).
+
 Neovim 0.10 or later is required. `nvim.exe` is looked up in this order: the `NVIMGUI_NVIM` environment variable, `nvim` on `PATH`, then `C:\Program Files\Neovim\bin\nvim.exe`.
 
 The default font is Myrica M 12pt (a Japanese programming font); if it is not installed the GUI falls back to Consolas, Courier New, then MS Gothic. Change it in the settings file or with `:set guifont=Cascadia\ Code:h11`.
