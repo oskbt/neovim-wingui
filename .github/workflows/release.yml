@@ -44,7 +44,7 @@ jobs:
         run: ./installer/build-release.ps1
       - name: できたファイルを残す (手動実行のとき)
         if: github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v7
         with:
           name: dist
           path: dist/neovim-wingui-*
