@@ -95,6 +95,11 @@ const RUN_VALUE: &str = "neovim-wingui-e2e-test";
 
 impl Tray {
     fn start(dir: &Path) -> Tray {
+        Tray::start_with(dir, r"--clean --listen \\.\pipe\nvimgui-e2e-sb-{pid}")
+    }
+
+    /// 待機ウィンドウの nvim の引数を指定して起動する ({pid} は待機ウィンドウのプロセス id)
+    fn start_with(dir: &Path, standby_args: &str) -> Tray {
         let state = dir.join("state.json");
         std::fs::write(&state, r#"{"x":150,"y":150,"w":900,"h":500,"maximized":false}"#).unwrap();
         let cfg = dir.join("config.ini");
@@ -105,7 +110,7 @@ impl Tray {
             .env("NVIMGUI_STATE_FILE", &state)
             .env("NVIMGUI_CONFIG", &cfg)
             .env("NVIMGUI_RUN_VALUE", RUN_VALUE)
-            .env("NVIMGUI_STANDBY_NVIM_ARGS", r"--clean --listen \\.\pipe\nvimgui-e2e-sb-{pid}")
+            .env("NVIMGUI_STANDBY_NVIM_ARGS", standby_args)
             .spawn()
             .expect("トレイの起動");
         wait_until("トレイの窓", 10, tray_window);
@@ -251,6 +256,53 @@ fn e2e_tray_new_window_without_files_and_nvim_options() {
         std::thread::sleep(Duration::from_millis(100));
     }
     let _ = own.kill();
+    tray.exit();
+    wait_until("待機ウィンドウが閉じる", 10, || standbys().is_empty().then_some(()));
+}
+
+#[test]
+#[ignore]
+fn e2e_tray_standby_recreated_when_sourced_script_changes() {
+    let dir = tmpdir("tray3");
+    let init = dir.join("init.vim");
+    std::fs::write(&init, "let g:e2e_init = 1\n").unwrap();
+    // init.vim の隣の .lua (luafile / require で読むものは読み込んだスクリプトの一覧に出ないが、監視する)
+    let side = dir.join("side.lua");
+    std::fs::write(&side, "").unwrap();
+    // 監視しないもの (隣でも .vim / .lua 以外)
+    let other = dir.join("notes.txt");
+    std::fs::write(&other, "").unwrap();
+    let args = format!(r"-u {} --noplugin -i NONE --listen \\.\pipe\nvimgui-e2e-sb-{{pid}}", init.display());
+    let tray = Tray::start_with(&dir, &args);
+    let (_, pid1) = ready_standby(&[]);
+    assert_eq!(expr(&pipe_of(pid1), "g:e2e_init"), "1");
+    // 監視が始まるのを待つ (読み込みが終わってから問い合わせる)
+    std::thread::sleep(Duration::from_secs(2));
+
+    // 1. 関係ないファイルが変わっても作り直さない
+    std::fs::write(&other, "x").unwrap();
+    std::thread::sleep(Duration::from_secs(4));
+    assert_eq!(standbys().iter().map(|s| s.1).collect::<Vec<_>>(), [pid1], "notes.txt では作り直さない");
+
+    // 2. init.vim を書き換えると、新しい設定の待機ウィンドウに替わる
+    std::fs::write(&init, "let g:e2e_init = 2\n").unwrap();
+    let (_, pid2) = ready_standby(&[pid1]);
+    assert_eq!(expr(&pipe_of(pid2), "g:e2e_init"), "2");
+    wait_until("古い待機ウィンドウが閉じる", 10, || (!standbys().iter().any(|s| s.1 == pid1)).then_some(()));
+    assert_eq!(standbys().len(), 1);
+
+    // 3. 隣の .lua でも作り直す。ただし 1 分以内に続いたので、次を作るのは 1 分待つ
+    //    (設定ファイルを何かが書き換え続けても、nvim を起動し直し続けない)
+    std::thread::sleep(Duration::from_secs(2));
+    std::fs::write(&side, "-- changed").unwrap();
+    wait_until("古い待機ウィンドウが閉じる", 10, || (!standbys().iter().any(|s| s.1 == pid2)).then_some(()));
+    let closed = Instant::now();
+    std::thread::sleep(Duration::from_secs(10));
+    assert!(standbys().is_empty(), "続けて古くなったときは、すぐには作り直さない");
+    let pid3 = wait_until("1 分後に作り直す", 80, || standbys().into_iter().find(|s| s.1 != pid2).map(|s| s.1));
+    assert!(closed.elapsed() >= Duration::from_secs(50), "{:?}", closed.elapsed());
+    wait_until("待機ウィンドウの nvim", 20, || try_expr(&pipe_of(pid3), "1").filter(|s| s == "1"));
+
     tray.exit();
     wait_until("待機ウィンドウが閉じる", 10, || standbys().is_empty().then_some(()));
 }

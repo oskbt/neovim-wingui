@@ -110,6 +110,7 @@ A normal launch (including double-clicking a file) hands its working directory a
 - Launches with Neovim options such as `-d` start normally, because those options only work at startup
 - The standby Neovim starts in your home directory and `:cd`s to the launch directory when shown
 - Editing the settings file makes the tray rebuild the standby window; `enabled = false` makes the tray exit
+- Editing your Neovim config (`init.vim`, `_vimrc`, ...: the scripts the standby Neovim sourced, plus the `.vim` / `.lua` files next to them) also rebuilds the standby window. If that happens again within a minute, the next one waits a minute
 
 ### Note on elevated windows
 

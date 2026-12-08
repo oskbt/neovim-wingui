@@ -43,6 +43,8 @@ pub fn tray_class() -> windows::core::HSTRING {
 }
 /// 待機ウィンドウから: 表示されたので次を用意してほしい
 pub const WM_STANDBY_TAKEN: u32 = 0x8000 + 4; // WM_APP + 4
+/// 待機ウィンドウから: 読み込んだ設定ファイル (_vimrc など) が変わったので閉じる。作り直してほしい
+pub const WM_STANDBY_STALE: u32 = 0x8000 + 6; // WM_APP + 6
 const WM_TRAYICON: u32 = 0x8000 + 5;
 const TIMER_CHECK: usize = 1;
 const CMD_NEW: usize = 1;
@@ -66,6 +68,10 @@ struct Tray {
     taskbar_created: u32,
     /// 読んだときの設定ファイルの更新時刻 (変わったら待機ウィンドウを作り直す)
     cfg_mtime: Option<std::time::SystemTime>,
+    /// 待機ウィンドウが「読み込んだ設定が変わった」と閉じた最後の時刻と、次を作るのを待つ期限
+    /// (設定ファイルを何かが書き換え続けるとき、作り直し続けないため)
+    last_stale: Option<std::time::Instant>,
+    hold_until: Option<std::time::Instant>,
 }
 
 thread_local! {
@@ -132,6 +138,9 @@ unsafe fn ensure_standby() {
     TRAY.with(|t| {
         let mut t = t.borrow_mut();
         let Some(t) = t.as_mut() else { return };
+        if t.hold_until.is_some_and(|h| std::time::Instant::now() < h) {
+            return;
+        }
         if let Some((at, child)) = &mut t.spawned {
             match child.try_wait() {
                 // まだ起動中 (窓ができる前): 待つ
@@ -313,12 +322,18 @@ unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
             }
             LRESULT(0)
         }
-        WM_STANDBY_TAKEN => {
-            // 使われた (表示された) ので失敗の数は戻し、すぐ次を用意する
+        WM_STANDBY_TAKEN | WM_STANDBY_STALE => {
+            // 使われた (表示された)・古くなって閉じるので、失敗の数は戻し、すぐ次を用意する
             TRAY.with(|t| {
                 if let Some(t) = t.borrow_mut().as_mut() {
                     t.failures = 0;
                     t.spawned = None;
+                    if msg == WM_STANDBY_STALE {
+                        let now = std::time::Instant::now();
+                        let hold = standby::stale_hold_secs(t.last_stale.map(|s| now.duration_since(s).as_secs()));
+                        t.last_stale = Some(now);
+                        t.hold_until = Some(now + std::time::Duration::from_secs(hold));
+                    }
                 }
             });
             ensure_standby();
@@ -415,7 +430,7 @@ pub unsafe fn run() {
     if !cfg.tray {
         return;
     }
-    TRAY.with(|t| *t.borrow_mut() = Some(Tray { spawned: None, failures: 0, taskbar_created, cfg_mtime: cfg_mtime() }));
+    TRAY.with(|t| *t.borrow_mut() = Some(Tray { spawned: None, failures: 0, taskbar_created, cfg_mtime: cfg_mtime(), last_stale: None, hold_until: None }));
     let Ok(hwnd) = CreateWindowExW(Default::default(), &class, w!("neovim-wingui tray"), WINDOW_STYLE::default(), 0, 0, 0, 0, None, None, hinst, None) else {
         return;
     };

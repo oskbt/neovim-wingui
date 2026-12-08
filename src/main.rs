@@ -57,6 +57,8 @@ const DEFAULT_FONT: &str = "Myrica M";
 const DEFAULT_PT: f32 = 12.0;
 /// タブのポップアップ用タイマー ID
 const TIP_TIMER: usize = 1;
+/// 待機ウィンドウ: 読み込んだスクリプトが変わっていないか調べる
+const WATCH_TIMER: usize = 2;
 /// タブの最大幅と最小幅。枚数が増えると最小幅まで縮め、それ以上は段を増やす
 
 #[derive(serde::Serialize, serde::Deserialize, Default)]
@@ -146,6 +148,10 @@ struct App {
     /// nvim の起動 (init.vim・プラグインの読み込み) が終わるまでの「読み込み中」表示。
     /// attach 直後に送ったリクエストの id: nvim は起動処理を終えてから応答するので、応答が来たら消す
     loading: Option<Loading>,
+    /// 待機ウィンドウ: 読み込んだスクリプトの問い合わせ (request id) と、その監視。
+    /// どれかが変わったら (_vimrc を編集したなど) 閉じて、トレイに新しい設定で作り直してもらう
+    watch_req: Option<u64>,
+    watch: Option<standby::Watch>,
 }
 
 thread_local! {
@@ -381,8 +387,11 @@ unsafe fn initial_placement(pos: Option<(i32, i32)>) -> WinState {
 unsafe fn activate_standby(hwnd: HWND, a: standby::Activate) {
     log(&format!("activate standby {a:?}"));
     let _ = RemovePropW(hwnd, tray::STANDBY_PROP);
+    let _ = KillTimer(hwnd, WATCH_TIMER);
     with_app(|app| {
         app.standby = false;
+        app.watch = None;
+        app.watch_req = None;
         app.show_config_warnings();
         if !a.cwd.is_empty() {
             let _ = std::env::set_current_dir(&a.cwd);
@@ -609,6 +618,8 @@ fn main() {
                 cfg: cfg.clone(),
                 cfg_warn,
                 loading: None,
+                watch_req: None,
+                watch: None,
             })
         });
         // [window] columns / lines があればその大きさにする
@@ -1339,6 +1350,22 @@ impl App {
         c.req = Some((id, ClosePhase::Show));
     }
 
+    /// 待機ウィンドウ: 読み込んだスクリプトの一覧 ({ スクリプト, 除外する場所 }) から監視を始める
+    fn start_watch(&mut self, v: &Value) {
+        let strs = |v: Option<&Value>| -> Vec<String> {
+            v.and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default()
+        };
+        let a = v.as_array();
+        let scripts = strs(a.and_then(|a| a.first()));
+        let exclude = strs(a.and_then(|a| a.get(1)));
+        let w = standby::Watch::new(standby::watch_targets(&scripts, &exclude));
+        log(&format!("standby watch {} files", w.len()));
+        self.watch = Some(w);
+        unsafe {
+            SetTimer(self.hwnd, WATCH_TIMER, 3000, None);
+        }
+    }
+
     /// 設定ファイルの書き間違いをダイアログで知らせる (1 回だけ)
     fn show_config_warnings(&mut self) {
         if self.cfg_warn.is_empty() {
@@ -1577,6 +1604,16 @@ impl App {
                         log("nvim ready");
                         self.loading = None;
                         need_paint = true;
+                        if self.standby {
+                            let rid = self.rpc.request("nvim_exec_lua", vec![Value::from(standby::SOURCED_SCRIPTS_LUA), Value::Array(vec![])]);
+                            self.watch_req = Some(rid);
+                        }
+                    }
+                    if self.watch_req == Some(id) {
+                        self.watch_req = None;
+                        if let (Ok(v), true) = (&_res, self.standby) {
+                            self.start_watch(v);
+                        }
                     }
                     if self.on_close_response(id, &_res) {
                         continue;
@@ -1601,7 +1638,10 @@ impl App {
                     let err = self.rpc.stderr.lock().map(|e| e.trim().to_string()).unwrap_or_default();
                     // 通常終了 (:q) で警告が出ていても邪魔なので、起動から 5 秒以内に終わった場合だけ見せる
                     let early = START.get().map(|t| t.elapsed().as_secs() < 5).unwrap_or(false);
-                    // 待機ウィンドウ (見えていない) では出さない。トレイが作り直しを判断する
+                    // 待機ウィンドウ (見えていない) では出さない (ログにだけ残す)。トレイが作り直しを判断する
+                    if self.standby && !err.is_empty() {
+                        log(&format!("standby nvim stderr: {err}"));
+                    }
                     if !self.standby && (!self.attached || (early && !err.is_empty())) {
                         let msg = if err.is_empty() { "nvim が起動直後に終了しました".to_string() } else { format!("nvim が終了しました:
 
@@ -2193,6 +2233,30 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(0)
         }
         WM_TIMER => {
+            if wparam.0 == WATCH_TIMER {
+                let changed = with_app(|a| {
+                    if !a.standby {
+                        a.watch = None;
+                    }
+                    a.watch.as_ref().and_then(|w| w.changed()).map(|p| p.display().to_string())
+                })
+                .flatten();
+                if with_app(|a| a.watch.is_none()).unwrap_or(true) {
+                    let _ = KillTimer(hwnd, WATCH_TIMER);
+                }
+                if let Some(p) = changed {
+                    // 目印を外してから知らせる (トレイはすぐ次を作り、このウィンドウはもう選ばない)
+                    log(&format!("standby stale: {p}"));
+                    let _ = KillTimer(hwnd, WATCH_TIMER);
+                    with_app(|a| a.watch = None);
+                    let _ = RemovePropW(hwnd, tray::STANDBY_PROP);
+                    if let Some(t) = tray::tray_window() {
+                        let _ = PostMessageW(t, tray::WM_STANDBY_STALE, WPARAM(0), LPARAM(0));
+                    }
+                    let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+                }
+                return LRESULT(0);
+            }
             if wparam.0 == TIP_TIMER {
                 let _ = KillTimer(hwnd, TIP_TIMER);
                 with_app(|a| {
