@@ -267,17 +267,32 @@ unsafe fn icon_data(hwnd: HWND) -> NOTIFYICONDATAW {
         hIcon: LoadIconW(hinst, PCWSTR(1 as *const u16)).unwrap_or_default(),
         ..Default::default()
     };
-    let tip: Vec<u16> = "neovim-wingui".encode_utf16().collect();
+    let tip: Vec<u16> = app_title().encode_utf16().collect();
     nid.szTip[..tip.len()].copy_from_slice(&tip);
     nid
 }
 
-unsafe fn show_menu(hwnd: HWND) {
-    let Ok(menu) = CreatePopupMenu() else { return };
+/// 名前とバージョン ("neovim-wingui 1.0.4")。トレイのツールチップとメニューに出す
+fn app_title() -> String {
+    format!("neovim-wingui {}", env!("CARGO_PKG_VERSION"))
+}
+
+/// トレイの右クリックメニューを作る (呼んだ側が DestroyMenu する)
+unsafe fn build_menu() -> Option<HMENU> {
+    let menu = CreatePopupMenu().ok()?;
+    // 先頭にバージョンを出す (押せない項目)
+    let version = windows::core::HSTRING::from(app_title());
+    let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, &version);
+    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
     let _ = AppendMenuW(menu, MF_STRING, CMD_NEW, w!("新しいウィンドウ(&N)"));
     let _ = AppendMenuW(menu, MF_STRING, CMD_CONFIG, w!("設定ファイルを開く(&S)"));
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
     let _ = AppendMenuW(menu, MF_STRING, CMD_EXIT, w!("終了(&X)"));
+    Some(menu)
+}
+
+unsafe fn show_menu(hwnd: HWND) {
+    let Some(menu) = build_menu() else { return };
     let mut pt = POINT::default();
     let _ = GetCursorPos(&mut pt);
     // メニューの外をクリックしたら閉じるように、先に前面にする
@@ -442,5 +457,32 @@ pub unsafe fn run() {
     while GetMessageW(&mut msg, None, 0, 0).into() {
         let _ = TranslateMessage(&msg);
         DispatchMessageW(&msg);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// メニューの先頭にバージョンが押せない項目として出て、その下はいつもの 3 項目
+    #[test]
+    fn menu_shows_version_first() {
+        unsafe {
+            let menu = build_menu().expect("メニューを作れない");
+            let count = GetMenuItemCount(menu);
+            let mut items = Vec::new();
+            for i in 0..count as u32 {
+                let mut buf = [0u16; 128];
+                let n = GetMenuStringW(menu, i, Some(&mut buf), MF_BYPOSITION);
+                let state = GetMenuState(menu, i, MF_BYPOSITION);
+                items.push((String::from_utf16_lossy(&buf[..n.max(0) as usize]), state & MF_GRAYED.0 != 0));
+            }
+            let _ = DestroyMenu(menu);
+            let version = format!("neovim-wingui {}", env!("CARGO_PKG_VERSION"));
+            assert_eq!(items[0], (version, true));
+            let names: Vec<&str> = items.iter().map(|(s, _)| s.as_str()).collect();
+            assert_eq!(names, [names[0], "", "新しいウィンドウ(&N)", "設定ファイルを開く(&S)", "", "終了(&X)"]);
+            assert!(!items[2].1 && !items[5].1, "ふつうの項目は押せる");
+        }
     }
 }
