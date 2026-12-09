@@ -1544,8 +1544,13 @@ impl App {
                     let had_ls = self.grid.linespace;
                     let had_colors = (self.grid.default_bg, self.grid.default_fg);
                     let had_tab_h = self.tab_h();
+                    let had_mode = self.grid.mode_name.clone();
                     if self.grid.apply_redraw(&events) {
                         need_paint = true;
+                    }
+                    if self.cfg.ime_off_in_normal && grid::leaves_input_mode(&had_mode, &self.grid.mode_name) {
+                        // nvim は 'iminsert' で Windows の IME を動かさないので、GUI が切る (gvim と同じ動き)
+                        self.ime_close();
                     }
                     if self.attached && self.tab_h() != had_tab_h {
                         // 段数が変わったのでグリッドの行数を取り直す
@@ -1755,6 +1760,22 @@ impl App {
                 rcArea: RECT::default(),
             };
             let _ = ImmSetCandidateWindow(himc, &cand);
+            let _ = ImmReleaseContext(self.hwnd, himc);
+        }
+    }
+
+    /// IME を切る (開いていれば)。打ちかけの文字があれば捨てる
+    fn ime_close(&self) {
+        unsafe {
+            let himc = ImmGetContext(self.hwnd);
+            if himc.0.is_null() {
+                return;
+            }
+            if ImmGetOpenStatus(himc).as_bool() {
+                log("ime: close (left input mode)");
+                let _ = ImmNotifyIME(himc, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
+                let _ = ImmSetOpenStatus(himc, false);
+            }
             let _ = ImmReleaseContext(self.hwnd, himc);
         }
     }
