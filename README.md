@@ -91,6 +91,9 @@ autostart = true                 ; start the tray when you sign in to Windows
 [keyboard]
 layout = us                      ; auto (default: follow the Windows layout) / us
 
+[ime]
+off_in_normal = true             ; turn the IME off when you go back to Normal mode (default true)
+
 [wsl]
 fix = true                       ; WSL file fixes (default true)
 ```
@@ -98,6 +101,7 @@ fix = true                       ; WSL file fixes (default true)
 - Font and line spacing are also set as Neovim options, so `set guifont=` / `guifontwide=` / `linespace=` in your config still win
 - Mistakes are reported in a dialog when the window appears; the offending lines are ignored
 - `layout = us` reads key positions as the US layout even if Windows is set to the Japanese layout. Symbols typed while the IME is composing follow the IME. If you only ever use a US keyboard, setting the hardware keyboard to "English keyboard (101/102 keys)" in Windows is more thorough, and `auto` then gives you US
+- `off_in_normal`: leaving Insert, Replace, the command line or a terminal for Normal, Visual and the like turns the IME off, as gvim does. Neovim's `'iminsert'` does not drive the Windows IME, so the GUI does it
 
 ## Pre-launch (tray standby)
 

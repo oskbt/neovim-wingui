@@ -322,12 +322,43 @@ impl Grid {
     }
 }
 
+/// 文字を打ち込むモードか (mode_change のモード名。'guicursor' の名前と同じ)。
+/// 挿入・置換・コマンドライン (: / ? input() など)・ターミナルと、挿入中の対応括弧表示
+pub fn is_input_mode(name: &str) -> bool {
+    matches!(name, "insert" | "replace" | "cmdline_normal" | "cmdline_insert" | "cmdline_replace" | "showmatch" | "terminal")
+}
+
+/// モードが before から after に変わったとき、IME を切るべきか
+/// (打ち込むモードを抜けて、ノーマル・ビジュアルなどのキーをコマンドとして読むモードに入った)。
+/// 起動直後 (before が空) は切らない
+pub fn leaves_input_mode(before: &str, after: &str) -> bool {
+    is_input_mode(before) && !after.is_empty() && !is_input_mode(after)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn ev(name: &str, args: Vec<Value>) -> Value {
         Value::Array(vec![Value::from(name), Value::Array(args)])
+    }
+
+    #[test]
+    fn ime_is_closed_only_when_leaving_input_modes() {
+        // 挿入・コマンドライン・ターミナルからノーマル・ビジュアルなどへ
+        for before in ["insert", "replace", "cmdline_normal", "cmdline_insert", "showmatch", "terminal"] {
+            for after in ["normal", "visual", "visual_select", "operator", "more"] {
+                assert!(leaves_input_mode(before, after), "{before} -> {after}");
+            }
+        }
+        // 打ち込むモードどうしの行き来や、ノーマル側どうしでは切らない
+        assert!(!leaves_input_mode("insert", "cmdline_insert"));
+        assert!(!leaves_input_mode("cmdline_normal", "insert"));
+        assert!(!leaves_input_mode("insert", "showmatch"));
+        assert!(!leaves_input_mode("normal", "visual"));
+        assert!(!leaves_input_mode("normal", "insert"));
+        assert!(!leaves_input_mode("", "normal"));
+        assert!(!leaves_input_mode("insert", ""));
     }
 
     #[test]

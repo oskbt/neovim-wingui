@@ -89,6 +89,9 @@ autostart = true       ; Windows のサインイン時にトレイ待機を始�
 [keyboard]
 layout = us            ; auto (既定: Windows の配列に従う) / us
 
+[ime]
+off_in_normal = true   ; 挿入モードなどからノーマルモードに戻ったら IME を切る (既定 true)
+
 [wsl]
 fix = true             ; WSL のファイルの補正 (既定 true)
 ```
@@ -96,6 +99,7 @@ fix = true             ; WSL のファイルの補正 (既定 true)
 - フォント・行間は nvim のオプションにも入るので、`_vimrc` の `set guifont=` / `guifontwide=` / `linespace=` があればそちらが勝ちます
 - 書き間違いは、ウィンドウが表示されたときにダイアログで知らせます (その行は無視)
 - `layout = us`: Windows の設定が日本語配列のままでも、キーの位置を US 配列として読みます。IME で日本語入力中の記号は IME に従います。US キーボードしか使わないなら、Windows の設定でハードウェアキーボードを「英語キーボード (101/102 キー)」にするのが確実です (その場合は `auto` のままで US 配列になります)
+- `off_in_normal`: 挿入・置換・コマンドライン・ターミナルから、ノーマル・ビジュアルなどのモードに戻ったら IME をオフにします (gvim と同じ動き)。nvim の `'iminsert'` は Windows の IME を動かさないので、GUI 側で切ります
 
 ## 事前起動 (タスクトレイ待機)
 

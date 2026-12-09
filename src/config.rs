@@ -27,11 +27,26 @@ pub struct Config {
     /// [keyboard] layout = us: Windows の配列設定に関係なく、キーの位置を US 配列として読む
     /// (日本語配列の設定のまま US キーボードを使うとき)。auto (既定) は Windows の配列に従う
     pub us_keyboard: bool,
+    /// [ime] off_in_normal: 挿入・コマンドラインなどからノーマルモードなどに戻ったら IME を切る
+    /// (gvim と同じ動き。既定 true)
+    pub ime_off_in_normal: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { font: None, size: None, wide: None, linespace: 0.0, columns: None, lines: None, tray: false, autostart: false, wsl_fix: true, us_keyboard: false }
+        Config {
+            font: None,
+            size: None,
+            wide: None,
+            linespace: 0.0,
+            columns: None,
+            lines: None,
+            tray: false,
+            autostart: false,
+            wsl_fix: true,
+            us_keyboard: false,
+            ime_off_in_normal: true,
+        }
     }
 }
 
@@ -81,6 +96,7 @@ impl Config {
                 ("tray", "enabled") => parse_bool(v).map(|b| c.tray = b).is_some(),
                 ("tray", "autostart") => parse_bool(v).map(|b| c.autostart = b).is_some(),
                 ("wsl", "fix") => parse_bool(v).map(|b| c.wsl_fix = b).is_some(),
+                ("ime", "off_in_normal") => parse_bool(v).map(|b| c.ime_off_in_normal = b).is_some(),
                 ("keyboard", "layout") => match v.to_ascii_lowercase().as_str() {
                     "auto" => {
                         c.us_keyboard = false;
@@ -276,7 +292,7 @@ mod tests {
     fn full_example() {
         let (c, w) = Config::parse(
             "\u{feff}[Font]\nname = HackGen, Myrica M\nsize=13.5\nwide=\"BIZ UDゴシック\"\nlinespace = 2 ; 少し空ける\n\
-             [window]\ncolumns=100\nlines=30\n[tray]\nenabled=on\nautostart=no\n[wsl]\nfix=0\n[Keyboard]\nlayout = US\n",
+             [window]\ncolumns=100\nlines=30\n[tray]\nenabled=on\nautostart=no\n[wsl]\nfix=0\n[Keyboard]\nlayout = US\n[IME]\noff_in_normal = off\n",
         );
         assert!(w.is_empty(), "{w:?}");
         assert_eq!(c.guifont().as_deref(), Some("HackGen:h13.5,Myrica M:h13.5"));
@@ -286,6 +302,7 @@ mod tests {
         assert!(c.tray && !c.autostart && !c.wants_autostart());
         assert!(!c.wsl_fix);
         assert!(c.us_keyboard);
+        assert!(!c.ime_off_in_normal);
     }
 
     #[test]
