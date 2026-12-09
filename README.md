@@ -22,7 +22,7 @@ gvim handled all of these. I wanted to enjoy Neovim on Windows too, so I built t
 - **Inline IME**: composition text is drawn at the cursor, in insert mode and on the command line (IMM32)
 - **Browser-style tab bar**: numbered tabs, full path on hover, tabs shrink and then wrap to extra rows when they do not fit. Drag a tab to reorder it, onto another window to move it, or anywhere else to spawn a new window (unsaved changes and undo history come along; if the buffer is also shown in other tabs, those stay as read-only views that reload when the moved copy is saved), and a window that runs out of tabs closes itself
 - **Pre-launch (tray standby)**: keeps a hidden window with Neovim and your plugins already loaded, so opening a window does not wait for startup (see below)
-- **Single instance**: double-clicking a file opens it in the window you already have (`--new-window` to force a new one)
+- **Single instance**: double-clicking a file opens it in a new tab of the window you already have (`--new-window` to force a new one)
 - **Drag and drop**: a dropped file opens in the pane you dropped it on
 - **Modeless selection**: drag over the command line, the message line, or anywhere with Shift held, and the screen text is highlighted and copied to the clipboard on release (Ctrl+C copies it again). Like gvim, for the text Neovim will not let you select otherwise
 - **Close confirmation**: for each modified buffer, the GUI switches to its tab and asks Yes / No / Cancel in a dialog. No more answering a command-line prompt for every buffer

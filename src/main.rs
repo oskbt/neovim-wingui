@@ -867,11 +867,40 @@ function _G.nvimgui_receive_text(text, newtab, name, undo)
   end
   vim.bo.modified = true
 end
+-- ファイルをそれぞれ新しいタブで開く (ダブルクリックなど、場所を指定しない開き方)。
+-- もう表示しているファイルはそのタブへ移るだけ。何もない空のタブはそのまま使う。最後は先頭のファイルを表示する。
+local function open_in_tabs(files)
+  local first = nil
+  for _, f in ipairs(files) do
+    local full = vim.fs.normalize(vim.fn.fnamemodify(f, ':p')):lower()
+    local found = nil
+    for _, w in ipairs(vim.api.nvim_list_wins()) do
+      local b = vim.api.nvim_win_get_buf(w)
+      if vim.api.nvim_win_get_config(w).relative == '' and vim.api.nvim_buf_get_name(b) ~= ''
+        and vim.fs.normalize(vim.api.nvim_buf_get_name(b)):lower() == full then
+        found = w
+        break
+      end
+    end
+    if found then
+      vim.api.nvim_set_current_win(found)
+    else
+      local empty = vim.api.nvim_buf_get_name(0) == '' and not vim.bo.modified and vim.bo.buftype == ''
+        and vim.api.nvim_buf_line_count(0) == 1 and vim.api.nvim_buf_get_lines(0, 0, 1, false)[1] == ''
+        and #vim.api.nvim_tabpage_list_wins(0) == 1
+      -- ファイル名の % # [ 等を展開させない (magic.file=false)
+      vim.cmd[empty and 'edit' or 'tabnew']({ args = { f }, magic = { file = false } })
+    end
+    first = first or vim.api.nvim_get_current_win()
+  end
+  if first and vim.api.nvim_win_is_valid(first) then vim.api.nvim_set_current_win(first) end
+end
 -- GUI からの指示: 画面セル (row, col) にあるウィンドウでファイルを開く (ドロップ用)。
--- どのウィンドウにも当たらなければ現在のウィンドウ。
+-- どのウィンドウにも当たらなければ現在のウィンドウ。row が負 (場所の指定なし) なら新しいタブで開く。
 function _G.nvimgui_open_at(row, col, ...)
   local files = { ... }
   if #files == 0 then return end
+  if row < 0 then return open_in_tabs(files) end
   local target = vim.api.nvim_get_current_win()
   for _, w in ipairs(row >= 0 and vim.api.nvim_tabpage_list_wins(0) or {}) do
     local ok, cfg = pcall(vim.api.nvim_win_get_config, w)
@@ -1465,6 +1494,7 @@ impl App {
 
     /// ドロップされたファイルを、ドロップ位置 (row, col) にあるウィンドウで開く。
     /// 複数なら最初を表示し、残りはバッファリストに追加する。
+    /// 場所の指定がない (row が負: ダブルクリックなどで渡された) ときは、それぞれ新しいタブで開く。
     fn open_files(&self, files: &[String], row: i64, col: i64) {
         if files.is_empty() {
             return;

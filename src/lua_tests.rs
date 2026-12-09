@@ -41,14 +41,53 @@ io.stdout:write('FAILS=' .. #fails .. '\n' .. table.concat(fails, '\n') .. '\n')
 // ===== ファイルのドロップ (nvimgui_open_at) =====
 
 #[test]
-fn open_at_opens_first_and_lists_rest() {
+fn open_at_drop_opens_first_and_lists_rest() {
     lua_test(r#"
       local a = write('a.txt', { 'A' })
       local b = write('b.txt', { 'B' })
-      nvimgui_open_at(-1, -1, a, b)
+      nvimgui_open_at(0, 0, a, b)
       ok('先頭のファイルを開く', same_path(bufname(), a))
       ok('2 つ目はバッファリストに入る', vim.fn.buflisted(vim.fn.bufnr(b)) == 1)
       eq('2 つ目はまだ表示しない', #vim.api.nvim_list_wins(), 1)
+      eq('タブは増えない', #vim.api.nvim_list_tabpages(), 1)
+    "#);
+}
+
+#[test]
+fn open_without_position_uses_new_tabs() {
+    // ダブルクリックなど (場所の指定なし): 新しいタブで開く
+    lua_test(r#"
+      local a = write('a.txt', { 'A' })
+      local b = write('b.txt', { 'B' })
+      local c = write('c.txt', { 'C' })
+      nvimgui_open_at(-1, -1, a)
+      eq('空のタブはそのまま使う', #vim.api.nvim_list_tabpages(), 1)
+      ok('a を開く', same_path(bufname(), a))
+      nvimgui_open_at(-1, -1, b)
+      eq('新しいタブ', #vim.api.nvim_list_tabpages(), 2)
+      ok('b を表示', same_path(bufname(), b))
+      eq('b は 2 つ目のタブ', vim.fn.tabpagenr(), 2)
+      vim.cmd('tabfirst')
+      ok('a は元のタブに残る', same_path(bufname(), a))
+      nvimgui_open_at(-1, -1, b)
+      eq('表示中のファイルはタブを増やさない', #vim.api.nvim_list_tabpages(), 2)
+      eq('そのタブへ移る', vim.fn.tabpagenr(), 2)
+      nvimgui_open_at(-1, -1, c, a)
+      eq('複数: まだないものだけタブが増える', #vim.api.nvim_list_tabpages(), 3)
+      ok('先頭のファイルを表示', same_path(bufname(), c))
+    "#);
+}
+
+#[test]
+fn open_without_position_keeps_edited_unnamed_buffer() {
+    lua_test(r#"
+      vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'memo' })
+      local buf = vim.api.nvim_get_current_buf()
+      local a = write('a.txt', { 'A' })
+      nvimgui_open_at(-1, -1, a)
+      eq('書きかけの無名バッファは残して新しいタブ', #vim.api.nvim_list_tabpages(), 2)
+      ok('a を開く', same_path(bufname(), a))
+      eq('無名バッファの中身', vim.api.nvim_buf_get_lines(buf, 0, -1, false), { 'memo' })
     "#);
 }
 
