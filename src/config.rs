@@ -289,6 +289,44 @@ pub fn set_value(text: &str, section: &str, key: &str, value: &str) -> String {
     out
 }
 
+/// ini の [section] の範囲 (見出しの次の行から、次の見出しの手前まで)
+fn section_range(lines: &[&str], section: &str) -> Option<(usize, usize)> {
+    let h = lines.iter().position(|l| {
+        let t = l.trim().trim_start_matches('\u{feff}');
+        t.strip_prefix('[').and_then(|s| s.strip_suffix(']')).is_some_and(|s| s.trim().eq_ignore_ascii_case(section))
+    })?;
+    let end = (h + 1..lines.len()).find(|&i| lines[i].trim().starts_with('[')).unwrap_or(lines.len());
+    Some((h + 1, end))
+}
+
+fn active_line(lines: &[&str], section: &str, key: &str) -> Option<usize> {
+    let (a, b) = section_range(lines, section)?;
+    (a..b).find(|&i| {
+        let t = lines[i].trim();
+        !t.starts_with(';') && !t.starts_with('#') && t.split_once('=').is_some_and(|(k, _)| k.trim().eq_ignore_ascii_case(key))
+    })
+}
+
+/// ini に書いてある [section] key の値 (コメントになっている行は数えない)。設定画面の表示用
+pub fn get_value(text: &str, section: &str, key: &str) -> Option<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let i = active_line(&lines, section, key)?;
+    let (_, v) = lines[i].split_once('=')?;
+    Some(v.split(" ;").next().unwrap_or("").trim().trim_matches('"').to_string())
+}
+
+/// ini の [section] key の行をコメントにした全文を返す (書いていない状態 = 既定値に戻す)
+pub fn unset_value(text: &str, section: &str, key: &str) -> String {
+    let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let lines: Vec<&str> = text.lines().collect();
+    let Some(i) = active_line(&lines, section, key) else { return text.to_string() };
+    let mut out: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+    out[i] = format!("; {}", lines[i].trim());
+    let mut t = out.join(nl);
+    t.push_str(nl);
+    t
+}
+
 /// 設定ファイルの [section] key を書き換える (なければひな形から作る)
 pub fn write_value(section: &str, key: &str, value: &str) -> std::io::Result<()> {
     let p = path();
@@ -302,6 +340,21 @@ pub const DEFAULT_INI: &str = include_str!("../assets/wingnvim.ini");
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn get_and_unset_value() {
+        let t = "[font]\r\n; size = 9\r\nsize = 12 ; pt\r\n[window]\r\n; columns = 120\r\n";
+        assert_eq!(get_value(t, "font", "size").as_deref(), Some("12"));
+        assert_eq!(get_value(t, "window", "columns"), None);
+        assert_eq!(get_value(t, "window", "size"), None);
+        let u = unset_value(t, "font", "size");
+        assert_eq!(u, "[font]\r\n; size = 9\r\n; size = 12 ; pt\r\n[window]\r\n; columns = 120\r\n");
+        assert_eq!(get_value(&u, "font", "size"), None);
+        // 書いていない項目はそのまま
+        assert_eq!(unset_value(t, "window", "columns"), t);
+        // 消したあとに書くと、コメントの行が有効な行に戻る
+        assert_eq!(get_value(&set_value(&u, "font", "size", "14"), "font", "size").as_deref(), Some("14"));
+    }
 
     #[test]
     fn empty_is_default() {

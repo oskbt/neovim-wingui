@@ -55,6 +55,7 @@ const CMD_EXIT: usize = 3;
 const CMD_RELOAD: usize = 4;
 const CMD_LOG: usize = 5;
 const CMD_LOG_FILE: usize = 6;
+const CMD_SETTINGS: usize = 7;
 /// 待機ウィンドウの目印 (ウィンドウのプロパティ)
 pub const STANDBY_PROP: PCWSTR = w!("nvimgui_standby");
 /// 1.0.1 までの自動開始の登録先。Windows はここに登録したアプリをサインインから数分遅らせて起動するので、
@@ -192,6 +193,16 @@ pub fn sync_with_config(cfg: &config::Config) {
     std::thread::spawn(move || sync_autostart(want));
 }
 
+/// 設定画面を別のプロセスで開く
+pub fn open_settings() {
+    let _ = std::process::Command::new(exe()).arg("--settings").spawn();
+}
+
+/// 設定ファイルを書き換えたことを、表示中の窓に知らせる (wingnvim.ini だけ読み直す)
+pub fn notify_ini_changed() {
+    unsafe { notify_windows(1) }
+}
+
 /// 設定ファイルをメモ帳で開く (なければ既定値で作る)
 pub fn open_config() {
     config::create_if_missing();
@@ -305,6 +316,7 @@ unsafe fn build_menu() -> Option<HMENU> {
     let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, &version);
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
     let _ = AppendMenuW(menu, MF_STRING, CMD_NEW, w!("新しいウィンドウ(&N)"));
+    let _ = AppendMenuW(menu, MF_STRING, CMD_SETTINGS, w!("設定(&G)..."));
     let _ = AppendMenuW(menu, MF_STRING, CMD_CONFIG, w!("設定ファイルを開く(&S)"));
     let _ = AppendMenuW(menu, MF_STRING, CMD_RELOAD, w!("設定を再読込(&R)"));
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
@@ -413,6 +425,7 @@ unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                     let _ = std::process::Command::new(exe()).spawn();
                 }
                 CMD_CONFIG => open_config(),
+                CMD_SETTINGS => open_settings(),
                 CMD_LOG => {
                     let (cfg, _) = config::load();
                     let _ = config::write_value("log", "enabled", if cfg.log { "false" } else { "true" });
@@ -586,9 +599,9 @@ mod tests {
             let version = format!("wingnvim {}", env!("CARGO_PKG_VERSION"));
             assert_eq!(items[0], (version, true));
             let names: Vec<&str> = items.iter().map(|(s, _)| s.as_str()).collect();
-            assert_eq!(names, [names[0], "", "新しいウィンドウ(&N)", "設定ファイルを開く(&S)", "設定を再読込(&R)", "", names[6], "ログの保存場所を選ぶ(&F)...", "", "終了(&X)"]);
-            assert!(names[6].starts_with("ログを出力する"));
-            assert!(!items[2].1 && !items[4].1 && !items[9].1, "ふつうの項目は押せる");
+            assert_eq!(names, [names[0], "", "新しいウィンドウ(&N)", "設定(&G)...", "設定ファイルを開く(&S)", "設定を再読込(&R)", "", names[7], "ログの保存場所を選ぶ(&F)...", "", "終了(&X)"]);
+            assert!(names[7].starts_with("ログを出力する"));
+            assert!(!items[2].1 && !items[3].1 && !items[5].1 && !items[10].1, "ふつうの項目は押せる");
         }
     }
 }

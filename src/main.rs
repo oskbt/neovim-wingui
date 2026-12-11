@@ -15,6 +15,7 @@ mod lua_tests;
 mod wsl_tests;
 mod render;
 mod rpc;
+mod settings;
 mod standby;
 mod tabs;
 mod tray;
@@ -578,6 +579,7 @@ fn main() {
             Some("--enable-tray") => return tray::enable_from_installer(),
             Some("--tray-exit") => return tray::exit_running(),
             Some("--config") => return tray::open_config(),
+            Some("--settings") => return settings::run(),
             _ => {}
         }
         let standby_mode = raw.iter().any(|a| a == "--standby");
