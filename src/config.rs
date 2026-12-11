@@ -30,6 +30,10 @@ pub struct Config {
     /// [ime] off_in_normal: 挿入・コマンドラインなどからノーマルモードなどに戻ったら IME を切る
     /// (gvim と同じ動き。既定 true)
     pub ime_off_in_normal: bool,
+    /// [log] enabled: 動作の記録をファイルに追記する (不具合の調査用)
+    pub log: bool,
+    /// [log] file: 記録するファイル。なければ %TEMP%\wingnvim.log
+    pub log_file: Option<String>,
 }
 
 impl Default for Config {
@@ -46,6 +50,8 @@ impl Default for Config {
             wsl_fix: true,
             us_keyboard: false,
             ime_off_in_normal: true,
+            log: false,
+            log_file: None,
         }
     }
 }
@@ -96,6 +102,11 @@ impl Config {
                 ("tray", "enabled") => parse_bool(v).map(|b| c.tray = b).is_some(),
                 ("tray", "autostart") => parse_bool(v).map(|b| c.autostart = b).is_some(),
                 ("wsl", "fix") => parse_bool(v).map(|b| c.wsl_fix = b).is_some(),
+                ("log", "enabled") => parse_bool(v).map(|b| c.log = b).is_some(),
+                ("log", "file") => {
+                    c.log_file = (!v.is_empty()).then(|| v.to_string());
+                    true
+                }
                 ("ime", "off_in_normal") => parse_bool(v).map(|b| c.ime_off_in_normal = b).is_some(),
                 ("keyboard", "layout") => match v.to_ascii_lowercase().as_str() {
                     "auto" => {
@@ -128,6 +139,14 @@ impl Config {
         let size = self.size.map(|s| format!(":h{s}")).unwrap_or_default();
         let names = self.font.clone().unwrap_or_default();
         Some(names.split(',').map(|n| format!("{}{size}", n.trim())).collect::<Vec<_>>().join(","))
+    }
+
+    /// 記録するファイル ([log] file。なければ %TEMP%\wingnvim.log)。enabled に関係なく返す
+    pub fn log_file_path(&self) -> std::path::PathBuf {
+        match &self.log_file {
+            Some(f) => f.into(),
+            None => std::env::temp_dir().join("wingnvim.log"),
+        }
     }
 
     /// Windows の起動時にトレイを始めるか (enabled でなければ autostart は意味がない)
@@ -189,10 +208,13 @@ pub fn create_if_missing() -> bool {
 
 /// 読む (なければ既定値)
 pub fn load() -> (Config, Vec<String>) {
-    match std::fs::read_to_string(path()) {
+    let r = match std::fs::read_to_string(path()) {
         Ok(s) => Config::parse(&s),
         Err(_) => (Config::default(), Vec::new()),
-    }
+    };
+    // 読むたびに、記録の出力先を設定に合わせる (起動時・設定の読み直し)
+    crate::set_log_target(&r.0);
+    r
 }
 
 /// ini の [section] key を value にした全文を返す (インストーラーの「トレイに待機」など、ほかの行は変えない)。
@@ -346,6 +368,25 @@ mod tests {
         let (c, _) = Config::parse("[font]\nsize=14");
         // 名前が空の guifont は既定のフォント名で解釈される (FontSpec::parse)
         assert_eq!(c.guifont().as_deref(), Some(":h14"));
+    }
+
+    #[test]
+    fn log_settings() {
+        let (c, w) = Config::parse("[log]\nenabled = true\nfile = D:\\logs\\w.log\n");
+        assert!(w.is_empty(), "{w:?}");
+        assert!(c.log);
+        assert_eq!(c.log_file_path(), std::path::PathBuf::from("D:\\logs\\w.log"));
+        // 場所を書かなければ %TEMP%\wingnvim.log
+        let (c, _) = Config::parse("[log]\nenabled = on\nfile =\n");
+        assert!(c.log && c.log_file.is_none());
+        assert_eq!(c.log_file_path(), std::env::temp_dir().join("wingnvim.log"));
+        // メニューからの書き込み: 既定の ini のコメントの例 (; file = ...) を置き換える
+        let t = set_value(&default_text(), "log", "file", "E:\\x y\\a.log");
+        let t = set_value(&t, "log", "enabled", "true");
+        let (c, w) = Config::parse(&t);
+        assert!(w.is_empty(), "{w:?}");
+        assert!(c.log);
+        assert_eq!(c.log_file.as_deref(), Some("E:\\x y\\a.log"));
     }
 
     #[test]

@@ -1549,7 +1549,7 @@ impl App {
             }
         }
         self.offer_force_close(false);
-        if self.close_wait.is_none() && std::env::var_os("NVIMGUI_LOG").is_none() {
+        if self.close_wait.is_none() && !logging() {
             unsafe {
                 let _ = KillTimer(self.hwnd, HEALTH_TIMER);
             }
@@ -1557,9 +1557,15 @@ impl App {
     }
 
     /// トレイの「設定を再読込」: wingnvim.ini を読み直し、nvim の設定 ($MYVIMRC) を読み込み直す
-    fn reload_config(&mut self) {
+    fn reload_config(&mut self, source_vimrc: bool) {
         let (new, warn) = config::load();
         log("reload config");
+        if logging() {
+            // 記録を取り始めたら、見張りも始める (止めるのは見張り自身が見て止まる)
+            unsafe {
+                SetTimer(self.hwnd, HEALTH_TIMER, 1000, None);
+            }
+        }
         // 起動時と同じく ini の値を先に入れる (_vimrc に set guifont= などがあればそちらが勝つ)。変わったものだけ
         let set = |name: &str, v: Value| {
             self.rpc.notify("nvim_set_option_value", vec![Value::from(name), v, Value::Map(vec![])]);
@@ -1576,10 +1582,12 @@ impl App {
             set("linespace", Value::from(new.linespace as i64));
         }
         self.cfg = new;
-        self.rpc.request(
-            "nvim_exec_lua",
-            vec![Value::from("local f = vim.env.MYVIMRC if f and f ~= '' then vim.cmd.source({ args = { f }, magic = { file = false } }) end"), Value::Array(vec![])],
-        );
+        if source_vimrc {
+            self.rpc.request(
+                "nvim_exec_lua",
+                vec![Value::from("local f = vim.env.MYVIMRC if f and f ~= '' then vim.cmd.source({ args = { f }, magic = { file = false } }) end"), Value::Array(vec![])],
+            );
+        }
         self.cfg_warn = warn;
         self.show_config_warnings();
     }
@@ -2034,7 +2042,7 @@ impl App {
                             self.paint_now();
                             log(&format!("standby: first paint done in {} ms", t.elapsed().as_millis()));
                         }
-                        if std::env::var_os("NVIMGUI_LOG").is_some() {
+                        if logging() {
                             // ログを取っているときは、ふだんから nvim が応答しているか見張る (止まった時刻と長さを残す)
                             unsafe {
                                 SetTimer(self.hwnd, HEALTH_TIMER, 1000, None);
@@ -2245,7 +2253,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         tray::WM_RELOAD_CONFIG => {
             with_app(|a| {
                 if a.attached && !a.standby {
-                    a.reload_config();
+                    // wparam 1: wingnvim.ini だけ (記録の切り替えなど。nvim の設定は読み直さない)
+                    a.reload_config(wparam.0 == 0);
                 }
             });
             LRESULT(0)
@@ -2919,9 +2928,31 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     }
 }
 
-/// NVIMGUI_LOG=path を指定するとデバッグログを追記する。
+/// 記録の出力先。環境変数 NVIMGUI_LOG があればそれ (テスト・調査用で、設定より優先)、
+/// なければ設定ファイルの [log] (enabled のときだけ)
+static LOG_TARGET: std::sync::RwLock<Option<std::path::PathBuf>> = std::sync::RwLock::new(None);
+
+pub fn log_env() -> Option<std::path::PathBuf> {
+    std::env::var_os("NVIMGUI_LOG").filter(|p| !p.is_empty()).map(Into::into)
+}
+
+/// 設定を読むたびに呼ぶ (config::load から)
+pub fn set_log_target(cfg: &config::Config) {
+    let t = log_env().or_else(|| cfg.log.then(|| cfg.log_file_path()));
+    if let Ok(mut g) = LOG_TARGET.write() {
+        *g = t;
+    }
+}
+
+/// 記録を取っているか
+pub fn logging() -> bool {
+    LOG_TARGET.read().map(|t| t.is_some()).unwrap_or(false)
+}
+
+/// 設定 (または環境変数 NVIMGUI_LOG) で指定したファイルにデバッグログを追記する。
 pub fn log(s: &str) {
-    if let Ok(p) = std::env::var("NVIMGUI_LOG") {
+    let target = LOG_TARGET.read().ok().and_then(|t| t.clone());
+    if let Some(p) = target {
         use std::io::Write;
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
             let ms = START.get().map(|t| t.elapsed().as_millis()).unwrap_or(0);

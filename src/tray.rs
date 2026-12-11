@@ -53,6 +53,8 @@ const CMD_NEW: usize = 1;
 const CMD_CONFIG: usize = 2;
 const CMD_EXIT: usize = 3;
 const CMD_RELOAD: usize = 4;
+const CMD_LOG: usize = 5;
+const CMD_LOG_FILE: usize = 6;
 /// 待機ウィンドウの目印 (ウィンドウのプロパティ)
 pub const STANDBY_PROP: PCWSTR = w!("nvimgui_standby");
 /// 1.0.1 までの自動開始の登録先。Windows はここに登録したアプリをサインインから数分遅らせて起動するので、
@@ -306,8 +308,68 @@ unsafe fn build_menu() -> Option<HMENU> {
     let _ = AppendMenuW(menu, MF_STRING, CMD_CONFIG, w!("設定ファイルを開く(&S)"));
     let _ = AppendMenuW(menu, MF_STRING, CMD_RELOAD, w!("設定を再読込(&R)"));
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+    // 記録: 環境変数 NVIMGUI_LOG があるあいだはそれが優先なので、ここでは切り替えられない
+    let (cfg, _) = config::load();
+    if crate::log_env().is_some() {
+        let _ = AppendMenuW(menu, MF_STRING | MF_CHECKED | MF_GRAYED, CMD_LOG, w!("ログを出力する (環境変数 NVIMGUI_LOG で指定中)"));
+        let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, CMD_LOG_FILE, w!("ログの保存場所を選ぶ(&F)..."));
+    } else {
+        let _ = AppendMenuW(menu, MF_STRING | if cfg.log { MF_CHECKED } else { MF_UNCHECKED }, CMD_LOG, w!("ログを出力する(&L)"));
+        let _ = AppendMenuW(menu, MF_STRING, CMD_LOG_FILE, w!("ログの保存場所を選ぶ(&F)..."));
+    }
+    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
     let _ = AppendMenuW(menu, MF_STRING, CMD_EXIT, w!("終了(&X)"));
     Some(menu)
+}
+
+/// 表示中の窓に設定を読み直させる (what 0: nvim の設定も、1: wingnvim.ini だけ)
+unsafe fn notify_windows(what: usize) {
+    let mut after = HWND::default();
+    while let Ok(h) = FindWindowExW(None, after, w!("wingnvim"), None) {
+        if h.0.is_null() {
+            break;
+        }
+        if IsWindowVisible(h).as_bool() && same_instance(h) {
+            let _ = PostMessageW(h, WM_RELOAD_CONFIG, WPARAM(what), LPARAM(0));
+        }
+        after = h;
+    }
+}
+
+/// 記録するファイルを選ぶ (今の場所・名前を初期値に)。追記なので上書きの確認はしない
+unsafe fn log_file_dialog(owner: HWND, current: &std::path::Path) -> Option<String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::System::Com::*;
+    let wide = |s: &std::ffi::OsStr| -> Vec<u16> { s.encode_wide().chain(std::iter::once(0)).collect() };
+    let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    let dlg: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+    if let Ok(opts) = dlg.GetOptions() {
+        let _ = dlg.SetOptions((opts | FOS_NOCHANGEDIR | FOS_FORCEFILESYSTEM) & !FOS_OVERWRITEPROMPT);
+    }
+    let _ = dlg.SetTitle(w!("ログの保存場所"));
+    let _ = dlg.SetFileTypes(&[
+        Common::COMDLG_FILTERSPEC { pszName: w!("ログ (*.log)"), pszSpec: w!("*.log") },
+        Common::COMDLG_FILTERSPEC { pszName: w!("すべてのファイル"), pszSpec: w!("*.*") },
+    ]);
+    let _ = dlg.SetDefaultExtension(w!("log"));
+    if let Some(name) = current.file_name() {
+        let w = wide(name);
+        let _ = dlg.SetFileName(PCWSTR(w.as_ptr()));
+    }
+    if let Some(dir) = current.parent() {
+        let w = wide(dir.as_os_str());
+        if let Ok(item) = SHCreateItemFromParsingName::<PCWSTR, Option<&IBindCtx>, IShellItem>(PCWSTR(w.as_ptr()), None) {
+            let _ = dlg.SetFolder(&item);
+        }
+    }
+    // メニューを閉じた直後なので、ダイアログが前面に出るようにしておく
+    let _ = SetForegroundWindow(owner);
+    dlg.Show(owner).ok()?;
+    let item = dlg.GetResult().ok()?;
+    let name = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+    let out = name.to_string().ok();
+    CoTaskMemFree(Some(name.0 as *const _));
+    out
 }
 
 unsafe fn show_menu(hwnd: HWND) {
@@ -351,18 +413,24 @@ unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                     let _ = std::process::Command::new(exe()).spawn();
                 }
                 CMD_CONFIG => open_config(),
+                CMD_LOG => {
+                    let (cfg, _) = config::load();
+                    let _ = config::write_value("log", "enabled", if cfg.log { "false" } else { "true" });
+                    // 表示中の窓はすぐ切り替える。待機ウィンドウは設定ファイルの変更を見て作り直される
+                    notify_windows(1);
+                    config::load();
+                }
+                CMD_LOG_FILE => {
+                    let (cfg, _) = config::load();
+                    if let Some(f) = log_file_dialog(hwnd, &cfg.log_file_path()) {
+                        let _ = config::write_value("log", "file", &f);
+                        notify_windows(1);
+                        config::load();
+                    }
+                }
                 CMD_RELOAD => {
                     // 表示中の窓にも読み直させる (待機ウィンドウは下で作り直す)
-                    let mut after = HWND::default();
-                    while let Ok(h) = FindWindowExW(None, after, w!("wingnvim"), None) {
-                        if h.0.is_null() {
-                            break;
-                        }
-                        if IsWindowVisible(h).as_bool() && same_instance(h) {
-                            let _ = PostMessageW(h, WM_RELOAD_CONFIG, WPARAM(0), LPARAM(0));
-                        }
-                        after = h;
-                    }
+                    notify_windows(0);
                     check_config(hwnd, true);
                     // 設定で待機をやめたなら、ここでトレイは終わっている
                     if IsWindow(hwnd).as_bool() {
@@ -518,8 +586,9 @@ mod tests {
             let version = format!("wingnvim {}", env!("CARGO_PKG_VERSION"));
             assert_eq!(items[0], (version, true));
             let names: Vec<&str> = items.iter().map(|(s, _)| s.as_str()).collect();
-            assert_eq!(names, [names[0], "", "新しいウィンドウ(&N)", "設定ファイルを開く(&S)", "設定を再読込(&R)", "", "終了(&X)"]);
-            assert!(!items[2].1 && !items[4].1 && !items[6].1, "ふつうの項目は押せる");
+            assert_eq!(names, [names[0], "", "新しいウィンドウ(&N)", "設定ファイルを開く(&S)", "設定を再読込(&R)", "", names[6], "ログの保存場所を選ぶ(&F)...", "", "終了(&X)"]);
+            assert!(names[6].starts_with("ログを出力する"));
+            assert!(!items[2].1 && !items[4].1 && !items[9].1, "ふつうの項目は押せる");
         }
     }
 }
