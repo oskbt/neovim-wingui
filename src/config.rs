@@ -15,6 +15,10 @@ pub struct Config {
     pub wide: Option<String>,
     /// [font] linespace: 行の間に足す px (linespace)
     pub linespace: f32,
+    /// [font] wide_glyphs = double: 字形が全角幅なのに nvim が 1 桁と数える文字を、nvim に 2 桁と教える
+    pub wide_double: bool,
+    /// [font] keep_narrow: wide_glyphs = double でも 1 桁のままにする文字 (listchars に使う記号など)
+    pub keep_narrow: String,
     /// [window] columns / lines: 起動時の大きさ (文字数)。なければ前回閉じたときの大きさ
     pub columns: Option<u32>,
     pub lines: Option<u32>,
@@ -45,6 +49,8 @@ impl Default for Config {
             size: None,
             wide: None,
             linespace: 0.0,
+            wide_double: false,
+            keep_narrow: String::new(),
             columns: None,
             lines: None,
             tray: false,
@@ -97,6 +103,21 @@ impl Config {
                 ("font", "size") => v.parse::<f32>().ok().filter(|s| *s > 0.0).map(|s| c.size = Some(s)).is_some(),
                 ("font", "wide") => {
                     c.wide = (!v.is_empty()).then(|| v.to_string());
+                    true
+                }
+                ("font", "wide_glyphs") => match v.to_ascii_lowercase().as_str() {
+                    "fit" => {
+                        c.wide_double = false;
+                        true
+                    }
+                    "double" => {
+                        c.wide_double = true;
+                        true
+                    }
+                    _ => false,
+                },
+                ("font", "keep_narrow") => {
+                    c.keep_narrow = v.to_string();
                     true
                 }
                 ("font", "linespace") => v.parse::<f32>().ok().filter(|s| (0.0..=100.0).contains(s)).map(|s| c.linespace = s).is_some(),
@@ -375,6 +396,19 @@ mod tests {
         let (c, _) = Config::parse("[font]\nsize=14");
         // 名前が空の guifont は既定のフォント名で解釈される (FontSpec::parse)
         assert_eq!(c.guifont().as_deref(), Some(":h14"));
+    }
+
+    #[test]
+    fn wide_glyphs_setting() {
+        let (c, w) = Config::parse("[font]\nwide_glyphs = double\nkeep_narrow = ↵￬\n");
+        assert!(w.is_empty(), "{w:?}");
+        assert!(c.wide_double);
+        assert_eq!(c.keep_narrow, "↵￬");
+        let (c, w) = Config::parse("[font]\nwide_glyphs = big\n");
+        assert!(!c.wide_double && w.len() == 1, "知らない値は警告して既定のまま");
+        let (c, w) = Config::parse(&default_text());
+        assert!(w.is_empty(), "{w:?}");
+        assert!(!c.wide_double, "既定は fit");
     }
 
     #[test]

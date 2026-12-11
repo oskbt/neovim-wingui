@@ -68,6 +68,7 @@ const HIDDEN_ALIVE_MS: u128 = 15_000;
 /// 窓を隠す (wparam 0)・戻す (wparam 1)。App を借用していない所で行う
 const WM_SHOW_HIDE: u32 = 0x8000 + 8; // WM_APP + 8
 /// ディスクを起こし終えた知らせ (wparam = 仕事の番号)
+const WM_CELLW_DONE: u32 = 0x8000 + 10; // WM_APP + 10 (8〜9 は tray.rs が使う)
 const WM_WAKE_DONE: u32 = 0x8000 + 7; // WM_APP + 7 (4〜6 は tray.rs が使う)
 /// フォーカスを失ってからこれより短ければ、ディスクはまだ回っているとみなして待たない
 const WAKE_AFTER_MS: u128 = 60_000;
@@ -76,6 +77,31 @@ const WAKE_AFTER_MS: u128 = 60_000;
 enum WakeThen {
     Focus,
     Open(Vec<String>, i64, i64),
+}
+
+/// [font] wide_glyphs = double 用。別スレッドで字形の幅を測り、全角幅の文字の範囲を返す。終わったら WM_CELLW_DONE を送る
+type GlyphScan = (Vec<(u32, u32)>, Vec<(u32, u8)>, Vec<String>);
+
+fn measure_wide_glyphs(hwnd: HWND, id: u64, font: FontSpec, dpi: f32, alts: Vec<String>) -> std::sync::mpsc::Receiver<GlyphScan> {
+    let h = hwnd.0 as isize;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let t = std::time::Instant::now();
+        let res = match Renderer::new(font, dpi) {
+            Ok(r) => {
+                let alts: Vec<String> = alts.into_iter().filter(|a| r.font_exists(a)).collect();
+                let (ranges, narrow) = r.scan_glyphs(&alts);
+                (ranges, narrow, alts)
+            }
+            Err(_) => Default::default(),
+        };
+        log(&format!("cellwidths: job {id}, {} wide ranges, {} narrow by {:?}, took {} ms", res.0.len(), res.1.len(), res.2, t.elapsed().as_millis()));
+        let _ = tx.send(res);
+        unsafe {
+            let _ = PostMessageW(HWND(h as *mut _), WM_CELLW_DONE, WPARAM(id as usize), LPARAM(0));
+        }
+    });
+    rx
 }
 
 /// 別スレッドでファイルに触れて、止まっているディスクを起こす。終わったら WM_WAKE_DONE を送る。
@@ -204,6 +230,10 @@ struct App {
     /// ディスクを起こしている最中の仕事
     wake_jobs: std::collections::HashMap<u64, WakeThen>,
     wake_next: u64,
+    /// wide_glyphs = double: 測っている最中の仕事 (番号と結果の受け口) と、最後に nvim へ送った条件
+    cellw_job: Option<(u64, std::sync::mpsc::Receiver<GlyphScan>)>,
+    cellw_next: u64,
+    cellw_key: Option<String>,
     /// 終了を指示して窓を隠した時刻 (nvim の終了は裏で待つ)
     hide_since: Option<std::time::Instant>,
     last_mouse_cell: (i64, i64),
@@ -693,6 +723,9 @@ fn main() {
                 focus_lost: None,
                 wake_jobs: std::collections::HashMap::new(),
                 wake_next: 0,
+                cellw_job: None,
+                cellw_next: 0,
+                cellw_key: None,
                 hide_since: None,
                 last_mouse_cell: (-1, -1),
                 attached: false,
@@ -750,6 +783,7 @@ fn main() {
             // この応答は nvim が起動処理を終えてから返る。それまで「読み込み中」を出す
             app.loading = Some(Loading { id, no_standby });
             app.source_gvimrc();
+            app.refresh_cellwidths();
             // 設定ファイルの書き間違いは、窓が見えたときにダイアログで知らせる (待機ウィンドウは表示されたとき)
             if !app.standby {
                 app.show_config_warnings();
@@ -768,6 +802,90 @@ fn main() {
         }
     }
 }
+
+/// 全角幅に描かれる文字を 2 桁にする Lua。引数は範囲の列 {{low, high}, ...} と、1 桁のままにする文字。
+/// nvim がもともと 2 桁と数える文字、listchars / fillchars に使われている文字は外す。
+/// 前回こちらが足した分は入れ替え、利用者が自分で setcellwidths() した分は残す
+const CELLW_LUA: &str = r#"
+local ranges, narrow = ...
+-- 絵文字の組み合わせ (1️⃣ = 数字 + U+FE0F + U+20E3 など) は 1 文字ずつの桁数では 2 桁にできない。
+-- nvim が 1 桁と数えるものの直後に、行内の仮想テキストで空白を 1 つ足して場所を空ける
+-- (折り返しもカーソル移動も nvim がその空白込みで計算する)
+local ns = vim.api.nvim_create_namespace('nvimgui_pad')
+local function pad_win(win)
+  if not vim.api.nvim_win_is_valid(win) then return end
+  local buf = vim.api.nvim_win_get_buf(win)
+  if vim.bo[buf].buftype == 'terminal' then return end
+  local top = vim.fn.line('w0', win) - 1
+  local bot = vim.fn.line('w$', win)
+  vim.api.nvim_buf_clear_namespace(buf, ns, top, bot)
+  for i, line in ipairs(vim.api.nvim_buf_get_lines(buf, top, bot, false)) do
+    if line:find('\239\184\143', 1, true) or line:find('\226\131\163', 1, true) then
+      local col = 0
+      for _, ch in ipairs(vim.fn.split(line, [[\zs]])) do
+        col = col + #ch
+        if #ch > 3 and (ch:find('\239\184\143', 1, true) or ch:find('\226\131\163', 1, true)) and vim.fn.strwidth(ch) == 1 then
+          pcall(vim.api.nvim_buf_set_extmark, buf, ns, top + i - 1, col, { virt_text = { { ' ' } }, virt_text_pos = 'inline' })
+        end
+      end
+    end
+  end
+end
+local group = vim.api.nvim_create_augroup('nvimgui_pad', { clear = true })
+for _, b in ipairs(vim.api.nvim_list_bufs()) do
+  if vim.api.nvim_buf_is_loaded(b) then vim.api.nvim_buf_clear_namespace(b, ns, 0, -1) end
+end
+if #ranges > 0 then
+  local pending = false
+  local function refresh()
+    if pending then return end
+    pending = true
+    vim.schedule(function()
+      pending = false
+      for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do pad_win(w) end
+    end)
+  end
+  vim.api.nvim_create_autocmd({ 'BufWinEnter', 'WinScrolled', 'TextChanged', 'TextChangedI', 'TextChangedP', 'TabEnter' }, { group = group, callback = refresh })
+  refresh()
+end
+local ours = _G.nvimgui_cellw or {}
+local keep, skip = {}, {}
+for _, e in ipairs(vim.fn.getcellwidths()) do
+  if not ours[e[1] .. '-' .. e[2]] then
+    keep[#keep + 1] = e
+    if e[2] - e[1] < 70000 then for cp = e[1], e[2] do skip[cp] = true end end
+  end
+end
+_G.nvimgui_cellw = {}
+pcall(vim.fn.setcellwidths, keep)
+local function add(s)
+  for _, c in ipairs(vim.fn.split(s or '', [[\zs]])) do skip[vim.fn.char2nr(c)] = true end
+end
+add(narrow); add(vim.go.listchars); add(vim.go.fillchars)
+for _, w in ipairs(vim.api.nvim_list_wins()) do add(vim.wo[w].listchars); add(vim.wo[w].fillchars) end
+local list, mine = {}, {}
+for _, r in ipairs(ranges) do
+  local a
+  for cp = r[1], r[2] + 1 do
+    local ok = cp <= r[2] and not skip[cp] and vim.fn.strwidth(vim.fn.nr2char(cp)) == 1
+    if ok and not a then a = cp end
+    if not ok and a then
+      list[#list + 1] = { a, cp - 1, 2 }
+      mine[a .. '-' .. (cp - 1)] = true
+      a = nil
+    end
+  end
+end
+if #list == 0 then return end
+for _, e in ipairs(keep) do list[#list + 1] = e end
+local ok, err = pcall(vim.fn.setcellwidths, list)
+if ok then
+  _G.nvimgui_cellw = mine
+else
+  pcall(vim.fn.setcellwidths, keep)
+  vim.notify('wingnvim: wide_glyphs = double を適用できません: ' .. tostring(err), vim.log.levels.WARN)
+end
+"#;
 
 /// [gvimrc] file を読み込む Lua。引数はファイル名 (~ と環境変数を展開する)
 const GVIMRC_LUA: &str = r#"
@@ -1603,8 +1721,56 @@ impl App {
         if source_vimrc {
             self.source_gvimrc();
         }
+        self.refresh_cellwidths();
         self.cfg_warn = warn;
         self.show_config_warnings();
+    }
+
+    /// [font] wide_glyphs = double: いまのフォントで全角幅に描かれる文字を測って、nvim に 2 桁と教える。
+    /// フォントや設定が変わるたびに呼ぶ (条件が同じなら何もしない)
+    fn refresh_cellwidths(&mut self) {
+        if !self.attached {
+            return;
+        }
+        // 本文のフォントでは全角幅になる文字を、半角で持っている別のフォントで描く候補:
+        // [font] name の残りの候補と、メモ帳の既定のフォント
+        let mut alts: Vec<String> = Vec::new();
+        if let Some(list) = &self.cfg.font {
+            alts.extend(list.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()));
+        }
+        alts.push("Consolas".into());
+        alts.retain(|a| !a.eq_ignore_ascii_case(&self.renderer.font.name));
+        alts.dedup();
+        let key = format!("{}:{}:{}:{}:{}", self.renderer.font.name, self.renderer.font.pt, self.cfg.keep_narrow, self.cfg.wide_double, alts.join(","));
+        if self.cellw_key.as_deref() == Some(key.as_str()) {
+            return;
+        }
+        self.cellw_key = Some(key);
+        self.cellw_job = None;
+        self.cellw_next += 1;
+        let font = FontSpec { name: self.renderer.font.name.clone(), pt: self.renderer.font.pt };
+        self.cellw_job = Some((self.cellw_next, measure_wide_glyphs(self.hwnd, self.cellw_next, font, self.renderer.dpi, alts)));
+    }
+
+    fn cellw_done(&mut self, id: u64) {
+        match self.cellw_job.take() {
+            Some((job, rx)) if job == id => {
+                if let Ok((ranges, narrow, alts)) = rx.try_recv() {
+                    self.renderer.set_narrow(&alts, narrow);
+                    // fit のときは桁数を変えない (前に足した分があれば外す)
+                    self.send_cellwidths(if self.cfg.wide_double { ranges } else { Vec::new() });
+                    unsafe {
+                        let _ = InvalidateRect(self.hwnd, None, false);
+                    }
+                }
+            }
+            other => self.cellw_job = other, // 古い仕事の知らせ
+        }
+    }
+
+    fn send_cellwidths(&mut self, ranges: Vec<(u32, u32)>) {
+        let list: Vec<Value> = ranges.iter().map(|(a, b)| Value::Array(vec![Value::from(*a), Value::from(*b)])).collect();
+        self.rpc.notify("nvim_exec_lua", vec![Value::from(CELLW_LUA), Value::Array(vec![Value::Array(list), Value::from(self.cfg.keep_narrow.as_str())])]);
     }
 
     /// [gvimrc] file の GUI 用の設定を読み込む。nvim は gvimrc を読まないので GUI が読む。
@@ -1968,6 +2134,7 @@ impl App {
                 if self.renderer.set_font(spec, dpi).is_ok() {
                     let (c, r) = self.grid_size();
                     self.rpc.try_resize(c, r);
+                    self.refresh_cellwidths();
                 }
             }
         }
@@ -2296,6 +2463,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_WAKE_DONE => {
             with_app(|a| a.wake_done(wparam.0 as u64));
+            LRESULT(0)
+        }
+        WM_CELLW_DONE => {
+            with_app(|a| a.cellw_done(wparam.0 as u64));
             LRESULT(0)
         }
         WM_PAINT => {

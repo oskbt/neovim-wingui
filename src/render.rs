@@ -43,6 +43,26 @@ pub struct TabBar {
     pub drop_mark: Option<(f32, f32, f32)>,
 }
 
+/// 桁 (x から avail px) に収まらない字形の、描く位置と横の倍率。
+/// 字形の送り幅には左右の余白が含まれるので、実際に線のある範囲 (インク) を桁の中央に合わせる。
+/// インクが桁に収まるなら縮めず、収まらないぶんだけ縮める (送り幅で縮めるより長体が弱くて済む)
+unsafe fn fit_glyph(layout: &IDWriteTextLayout, maxw: f32, x: f32, avail: f32, gw: f32) -> (f32, f32) {
+    let (ink_l, ink_w) = match layout.GetOverhangMetrics() {
+        Ok(o) => {
+            let l = -o.left;
+            let r = maxw + o.right;
+            if r - l > 1.0 && l > -gw && r < gw * 2.0 { (l, r - l) } else { (0.0, gw) }
+        }
+        Err(_) => (0.0, gw),
+    };
+    let s = (avail / ink_w).min(1.0);
+    (x + (avail - ink_w * s) / 2.0 - ink_l * s, s)
+}
+
+/// 文字を描くときのオプション。カラーフォント (絵文字) は色付きで描く。指定しないと単色の輪郭になる
+const TEXT_COLOR: D2D1_DRAW_TEXT_OPTIONS = D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT;
+const TEXT_CLIP: D2D1_DRAW_TEXT_OPTIONS = D2D1_DRAW_TEXT_OPTIONS(D2D1_DRAW_TEXT_OPTIONS_CLIP.0 | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT.0);
+
 #[derive(Clone)]
 pub struct FontSpec {
     pub name: String,
@@ -93,6 +113,11 @@ pub struct Renderer {
     pub linespace: f32,
     /// 全角文字のフォント (guifontwide)。NUL 終端
     wide: Option<Vec<u16>>,
+    /// 本文のフォントでは全角幅だが、別のフォントなら 1 桁に収まる文字 (Ā など) → narrow_fonts の番号。
+    /// メモ帳 (Consolas) で半角に見える文字は半角のまま出す
+    narrow: std::collections::HashMap<u32, u8>,
+    /// narrow で使うフォント名。NUL 終端
+    narrow_fonts: Vec<Vec<u16>>,
     pub wide_name: Option<String>,
 }
 
@@ -125,7 +150,7 @@ impl Renderer {
             }
             let (formats, cell_w, cell_h, baseline) = Self::make_formats(&dw, &font, dpi, 0.0)?;
             let small = Self::make_small(&dw, &font, dpi)?;
-            Ok(Renderer { d2d, dw, rt: None, brush: None, formats, small, cell_w, cell_h, baseline, font, dpi, linespace: 0.0, wide: None, wide_name: None })
+            Ok(Renderer { d2d, dw, rt: None, brush: None, formats, small, cell_w, cell_h, baseline, font, dpi, linespace: 0.0, wide: None, narrow: Default::default(), narrow_fonts: Vec::new(), wide_name: None })
         }
     }
 
@@ -226,6 +251,65 @@ impl Renderer {
         }
     }
 
+    /// 字形の送り幅が 2 桁ぶん近くある文字の範囲 (CJK など、もともと 2 桁の範囲は調べない)。
+    /// 6 万字ほどレイアウトを作るので 1 秒前後かかる。別スレッドで呼ぶこと
+    pub fn set_narrow(&mut self, fonts: &[String], map: Vec<(u32, u8)>) {
+        self.narrow_fonts = fonts.iter().map(|f| to_wide(f)).collect();
+        self.narrow = map.into_iter().collect();
+    }
+
+    /// 字形が 1 桁からはみ出す文字を調べる。alts (別のフォントの候補) のどれかなら 1 桁に収まる文字は
+    /// (文字, alts の番号) で返し、どれでも収まらない文字は範囲で返す
+    pub fn scan_glyphs(&self, alts: &[String]) -> (Vec<(u32, u32)>, Vec<(u32, u8)>) {
+        const SCAN: [(u32, u32); 9] = [
+            (0xA0, 0x10FF),
+            (0x1160, 0x2E7F),
+            (0xA4D0, 0xABFF),
+            (0xD7B0, 0xD7FF),
+            (0xFB00, 0xFE2F),
+            (0xFE50, 0xFEFF),
+            (0xFF61, 0xFFDF),
+            (0x1D400, 0x1D7FF),
+            (0x1F000, 0x1FAFF),
+        ];
+        let alts: Vec<Vec<u16>> = alts.iter().map(|a| to_wide(a)).collect();
+        let mut narrow: Vec<(u32, u8)> = Vec::new();
+        let mut out: Vec<(u32, u32)> = Vec::new();
+        for (a, b) in SCAN {
+            for cp in a..=b {
+                // 点字はプラグインがグラフに使う。1 桁に縮めても読めるので 1 桁のままにする
+                if (0x2800..=0x28FF).contains(&cp) {
+                    continue;
+                }
+                let Some(ch) = char::from_u32(cp) else { continue };
+                let mut buf = [0u16; 2];
+                let w = ch.encode_utf16(&mut buf);
+                let wide = unsafe {
+                    let Ok(l) = self.dw.CreateTextLayout(w, &self.formats[0], 1000.0, 1000.0) else { continue };
+                    let mut m = DWRITE_TEXT_METRICS::default();
+                    l.GetMetrics(&mut m).is_ok() && m.widthIncludingTrailingWhitespace >= self.cell_w * 1.2
+                };
+                let alt = wide.then(|| {
+                    alts.iter().position(|name| unsafe {
+                        let Ok(l) = self.dw.CreateTextLayout(w, &self.formats[0], 1000.0, 1000.0) else { return false };
+                        let _ = l.SetFontFamilyName(PCWSTR(name.as_ptr()), DWRITE_TEXT_RANGE { startPosition: 0, length: w.len() as u32 });
+                        let mut m = DWRITE_TEXT_METRICS::default();
+                        l.GetMetrics(&mut m).is_ok() && m.widthIncludingTrailingWhitespace <= self.cell_w * 1.15
+                    })
+                }).flatten();
+                if let Some(k) = alt {
+                    narrow.push((cp, k as u8));
+                } else if wide {
+                    match out.last_mut() {
+                        Some(last) if last.1 + 1 == cp => last.1 = cp,
+                        _ => out.push((cp, cp)),
+                    }
+                }
+            }
+        }
+        (out, narrow)
+    }
+
     pub fn set_font(&mut self, font: FontSpec, dpi: f32) -> windows::core::Result<()> {
         unsafe {
             let (formats, w, h, b) = Self::make_formats(&self.dw, &font, dpi, self.linespace)?;
@@ -257,12 +341,25 @@ impl Renderer {
 
     /// guifontwide: row[start..end] を並べたレイアウトのうち、全角 (2 セル) の文字だけ wide のフォントにする
     unsafe fn apply_wide(&self, layout: &IDWriteTextLayout, row: &[crate::grid::Cell], start: usize, end: usize) {
-        let Some(name) = &self.wide else { return };
         let mut off = 0u32;
         for i in start..end {
-            let n = row[i].text.encode_utf16().count() as u32;
-            if n > 0 && i + 1 < row.len() && row[i + 1].text.is_empty() {
-                let _ = layout.SetFontFamilyName(PCWSTR(name.as_ptr()), DWRITE_TEXT_RANGE { startPosition: off, length: n });
+            let t = &row[i].text;
+            let n = t.encode_utf16().count() as u32;
+            if n > 1 && (t.contains('\u{FE0F}') || t.contains('\u{20E3}')) {
+                // 絵文字として描く指定のある組み合わせ (1️⃣ など)。先頭がふつうの文字だと本文のフォントで
+                // 描かれて枠だけになるので、絵文字フォントを指定する
+                let _ = layout.SetFontFamilyName(windows::core::w!("Segoe UI Emoji"), DWRITE_TEXT_RANGE { startPosition: off, length: n });
+            } else if let Some(k) = (!(i + 1 < row.len() && row[i + 1].text.is_empty()))
+                .then(|| t.chars().next().and_then(|c| self.narrow.get(&(c as u32))))
+                .flatten()
+            {
+                if let Some(name) = self.narrow_fonts.get(*k as usize) {
+                    let _ = layout.SetFontFamilyName(PCWSTR(name.as_ptr()), DWRITE_TEXT_RANGE { startPosition: off, length: n });
+                }
+            } else if let Some(name) = &self.wide {
+                if n > 0 && i + 1 < row.len() && row[i + 1].text.is_empty() {
+                    let _ = layout.SetFontFamilyName(PCWSTR(name.as_ptr()), DWRITE_TEXT_RANGE { startPosition: off, length: n });
+                }
             }
             off += n;
         }
@@ -328,9 +425,11 @@ impl Renderer {
             rt.SetTransform(&windows::Foundation::Numerics::Matrix3x2::translation(0.0, tabbar.h));
             let h = h.saturating_sub(tabbar.h as u32);
 
-            // 背景 → 文字の順に、同じ hl の連続セルをまとめて描く
+            // 同じ hl の連続セルをまとめて描く。行ごとに、先に背景を全部塗ってから文字を描く
+            // (1 桁に収まらない字形 (全角幅の改行マークなど) の右半分を、隣の背景で消さないため)
             for (r, row) in grid.cells.iter().enumerate() {
                 let y = r as f32 * ch;
+                for pass in 0..2 {
                 let mut c = 0;
                 while c < row.len() {
                     let hl = row[c].hl;
@@ -343,9 +442,12 @@ impl Renderer {
                     let (fg, bg, sp, attr) = grid.colors(hl);
                     let x0 = start as f32 * cw;
                     let x1 = c as f32 * cw;
-                    if bg != grid.default_bg {
-                        brush.SetColor(&color(bg));
-                        rt.FillRectangle(&D2D_RECT_F { left: x0, top: y, right: x1, bottom: y + ch }, &brush);
+                    if pass == 0 {
+                        if bg != grid.default_bg {
+                            brush.SetColor(&color(bg));
+                            rt.FillRectangle(&D2D_RECT_F { left: x0, top: y, right: x1, bottom: y + ch }, &brush);
+                        }
+                        continue;
                     }
                     if !text.trim().is_empty() {
                         let fi = (attr.bold as usize) | ((attr.italic as usize) << 1);
@@ -366,9 +468,34 @@ impl Renderer {
                                         let wide_cell = i + 1 < row.len() && row[i + 1].text.is_empty();
                                         let span = if wide_cell { 2.0 } else { 1.0 };
                                         let cw16: Vec<u16> = cell.text.encode_utf16().collect();
-                                        if let Ok(l) = self.dw.CreateTextLayout(&cw16, &self.formats[fi], cw * span + cw, ch) {
+                                        if let Ok(l) = self.dw.CreateTextLayout(&cw16, &self.formats[fi], cw * (span + 8.0), ch) {
                                             self.apply_wide(&l, row, i, i + 1);
-                                            rt.DrawTextLayout(D2D_POINT_2F { x: i as f32 * cw, y }, &l, &brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                                            // nvim が割り当てた桁より字形が広い文字 (フォントが全角幅で持っている記号や、
+                                            // 代替フォントの文字)。後ろが空白ならそのままはみ出して描き、文字が続くなら
+                                            // 桁に収まるよう横に縮める (隣の文字と重ねない)
+                                            let mut gm = DWRITE_TEXT_METRICS::default();
+                                            let _ = l.GetMetrics(&mut gm);
+                                            let avail = cw * span;
+                                            let gw = gm.widthIncludingTrailingWhitespace;
+                                            let x = i as f32 * cw;
+                                            // 後ろに続く空白のぶんまでは、はみ出してよい
+                                            let avail = if gw > avail + 0.5 {
+                                                let after = i + span as usize;
+                                                let need = ((gw - avail) / cw).ceil() as usize;
+                                                let free = (after..after + need).take_while(|&k| k >= row.len() || row[k].text == " ").count();
+                                                avail + free as f32 * cw
+                                            } else {
+                                                avail
+                                            };
+                                            let squeeze = gw > avail + 0.5;
+                                            if squeeze {
+                                                let (gx, s) = fit_glyph(&l, cw * (span + 8.0), x, avail, gw);
+                                                rt.SetTransform(&windows::Foundation::Numerics::Matrix3x2 { M11: s, M12: 0.0, M21: 0.0, M22: 1.0, M31: gx * (1.0 - s), M32: tabbar.h });
+                                                rt.DrawTextLayout(D2D_POINT_2F { x: gx, y }, &l, &brush, TEXT_COLOR);
+                                                rt.SetTransform(&windows::Foundation::Numerics::Matrix3x2::translation(0.0, tabbar.h));
+                                            } else {
+                                                rt.DrawTextLayout(D2D_POINT_2F { x, y }, &l, &brush, TEXT_CLIP);
+                                            }
                                         }
                                     }
                                     i += 1;
@@ -378,7 +505,7 @@ impl Renderer {
                                     D2D_POINT_2F { x: x0, y },
                                     &layout,
                                     &brush,
-                                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                                    TEXT_CLIP,
                                 );
                             }
                         }
@@ -393,6 +520,7 @@ impl Renderer {
                         let sy = y + ch * 0.55;
                         rt.FillRectangle(&D2D_RECT_F { left: x0, top: sy, right: x1, bottom: sy + 1.0 }, &brush);
                     }
+                }
                 }
             }
 
@@ -437,10 +565,34 @@ impl Renderer {
                 rt.FillRectangle(&rect, &brush);
                 if shape == "block" && !cell.text.trim().is_empty() {
                     let wide: Vec<u16> = cell.text.encode_utf16().collect();
-                    if let Ok(layout) = self.dw.CreateTextLayout(&wide, &self.formats[0], cell_px + cw, ch) {
-                        self.apply_wide(&layout, &grid.cells[crow], ccol, ccol + 1);
+                    let row = &grid.cells[crow];
+                    let (_, _, _, cattr) = grid.colors(cell.hl);
+                    let fi = (cattr.bold as usize) | ((cattr.italic as usize) << 1);
+                    if let Ok(layout) = self.dw.CreateTextLayout(&wide, &self.formats[fi], cell_px + cw * 8.0, ch) {
+                        self.apply_wide(&layout, row, ccol, ccol + 1);
+                        // 本文と同じ大きさ・位置で描く (桁からはみ出す字形は、本文と同じだけ縮めるか、はみ出させる)。
+                        // 色を変えるのはカーソルの四角の中だけ。カーソルが載っても字の大きさを変えない
+                        let mut gm = DWRITE_TEXT_METRICS::default();
+                        let _ = layout.GetMetrics(&mut gm);
+                        let gw = gm.widthIncludingTrailingWhitespace;
+                        let mut avail = cell_px;
+                        if gw > avail + 0.5 {
+                            let after = ccol + if wide_cell { 2 } else { 1 };
+                            let need = ((gw - avail) / cw).ceil() as usize;
+                            let free = (after..after + need).take_while(|&k| k >= row.len() || row[k].text == " ").count();
+                            avail += free as f32 * cw;
+                        }
                         brush.SetColor(&color(cfg));
-                        rt.DrawTextLayout(D2D_POINT_2F { x, y }, &layout, &brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                        rt.PushAxisAlignedClip(&rect, D2D1_ANTIALIAS_MODE_ALIASED);
+                        if gw > avail + 0.5 {
+                            let (gx, s) = fit_glyph(&layout, cell_px + cw * 8.0, x, avail, gw);
+                            rt.SetTransform(&windows::Foundation::Numerics::Matrix3x2 { M11: s, M12: 0.0, M21: 0.0, M22: 1.0, M31: gx * (1.0 - s), M32: tabbar.h });
+                            rt.DrawTextLayout(D2D_POINT_2F { x: gx, y }, &layout, &brush, TEXT_COLOR);
+                            rt.SetTransform(&windows::Foundation::Numerics::Matrix3x2::translation(0.0, tabbar.h));
+                        } else {
+                            rt.DrawTextLayout(D2D_POINT_2F { x, y }, &layout, &brush, TEXT_COLOR);
+                        }
+                        rt.PopAxisAlignedClip();
                     }
                 }
             }
@@ -457,7 +609,7 @@ impl Renderer {
                     brush.SetColor(&color(grid.default_bg));
                     rt.FillRectangle(&D2D_RECT_F { left: x, top: y, right: x + pw, bottom: y + ch }, &brush);
                     brush.SetColor(&color(grid.default_fg));
-                    rt.DrawTextLayout(D2D_POINT_2F { x, y }, &layout, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+                    rt.DrawTextLayout(D2D_POINT_2F { x, y }, &layout, &brush, TEXT_COLOR);
                     let uy = y + ch - 1.5;
                     rt.FillRectangle(&D2D_RECT_F { left: x, top: uy, right: x + pw, bottom: uy + 1.0 }, &brush);
                 }
@@ -542,7 +694,7 @@ impl Renderer {
                 let _ = nl.GetMetrics(&mut nm);
                 num_w = nm.widthIncludingTrailingWhitespace;
                 brush.SetColor(&color(blend(bar, fg, if t.active { 0.85 } else { 0.5 })));
-                rt.DrawTextLayout(D2D_POINT_2F { x: t.x0 + 6.0, y: t.y0 + 1.0 }, &nl, brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+                rt.DrawTextLayout(D2D_POINT_2F { x: t.x0 + 6.0, y: t.y0 + 1.0 }, &nl, brush, TEXT_COLOR);
             }
             // 名前 (番号と × の分を空けて切り詰め)
             let text_x0 = t.x0 + 6.0 + num_w + 4.0;
@@ -555,7 +707,7 @@ impl Renderer {
                 );
                 brush.SetColor(&color(if t.active { fg } else { blend(bar, fg, 0.6) }));
                 let ty = t.y0 + pad_top + ((rh - pad_top) - self.cell_h) / 2.0 + 1.0;
-                rt.DrawTextLayout(D2D_POINT_2F { x: text_x0, y: ty }, &layout, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                rt.DrawTextLayout(D2D_POINT_2F { x: text_x0, y: ty }, &layout, brush, TEXT_CLIP);
             }
             // 閉じる ×
             let cx = t.x1 - 15.0;
@@ -616,7 +768,7 @@ impl Renderer {
         brush.SetColor(&color(blend(bg, fg, 0.35)));
         rt.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect, radiusX: 4.0, radiusY: 4.0 }, brush, 1.0, None);
         brush.SetColor(&color(fg));
-        rt.DrawTextLayout(D2D_POINT_2F { x: x0 + pad, y: y0 + pad }, &layout, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        rt.DrawTextLayout(D2D_POINT_2F { x: x0 + pad, y: y0 + pad }, &layout, brush, TEXT_CLIP);
     }
 }
 
@@ -651,7 +803,7 @@ impl Renderer {
             // 2 行目以降 (補足) は薄く
             brush.SetColor(&color(if i == 0 { fg } else { blend(bg, fg, 0.65) }));
             let y = y0 + pad + self.cell_h * i as f32;
-            rt.DrawTextLayout(D2D_POINT_2F { x: x0 + pad, y }, layout, brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+            rt.DrawTextLayout(D2D_POINT_2F { x: x0 + pad, y }, layout, brush, TEXT_COLOR);
         }
     }
 }
@@ -663,4 +815,37 @@ pub fn blend(a: Rgb, b: Rgb, t: f32) -> Rgb {
         ((x + (y - x) * t).round() as u32).min(255)
     };
     Rgb((ch(16) << 16) | (ch(8) << 8) | ch(0))
+}
+
+#[cfg(test)]
+mod width_census {
+    use super::*;
+
+    /// 調査用: nvim の桁数 (WG_WIDTHS_IN の "コードポイント 桁数" の行) と、実際に描かれる字形の幅を比べる。
+    /// cargo test --release --bins width_census -- --ignored
+    #[test]
+    #[ignore]
+    fn compare() {
+        let Ok(input) = std::env::var("WG_WIDTHS_IN") else { return };
+        let font = std::env::var("WG_FONT").unwrap_or_else(|_| "Myrica M".into());
+        let r = Renderer::new(FontSpec { name: font, pt: 12.0 }, 96.0).unwrap();
+        let mut out = String::new();
+        for line in std::fs::read_to_string(&input).unwrap().lines() {
+            let mut it = line.split(' ');
+            let cp: u32 = it.next().unwrap().parse().unwrap();
+            let nw: u32 = it.next().unwrap().parse().unwrap();
+            let Some(ch) = char::from_u32(cp) else { continue };
+            let w: Vec<u16> = ch.to_string().encode_utf16().collect();
+            let width = unsafe {
+                let l = r.dw.CreateTextLayout(&w, &r.formats[0], 1000.0, 1000.0).unwrap();
+                let mut m = DWRITE_TEXT_METRICS::default();
+                l.GetMetrics(&mut m).unwrap();
+                let o = l.GetOverhangMetrics().unwrap();
+                // インクの右端 (レイアウト幅 1000 からのはみ出し量で求める) と送り幅の大きいほう
+                (m.widthIncludingTrailingWhitespace).max(1000.0 + o.right)
+            };
+            out.push_str(&format!("{cp} {nw} {:.2}\n", width / r.cell_w));
+        }
+        std::fs::write(std::env::var("WG_WIDTHS_OUT").unwrap(), out).unwrap();
+    }
 }
