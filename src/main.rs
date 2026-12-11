@@ -993,17 +993,17 @@ function _G.nvimgui_scroll_to(win, t)
     end
     t = math.max(1, t)
     -- まず topline だけ動かし、折り返しを含めて実際に見えている最終行 (w$) を取る。
-    -- 行数ベースで hi を決めると wrap で画面に入らない行にカーソルを置き、nvim が topline を戻してしまう
-    vim.fn.winrestview({ topline = t })
+    -- 行数ベースで hi を決めると wrap で画面に入らない行にカーソルを置き、nvim が topline を戻してしまう。
+    -- カーソルが画面外のまま topline だけ動かすと、0.13 では w$ を読んだときに topline が戻されるので、
+    -- カーソルもいったん画面内 (上から so 行目) に置く。最後に元の位置に近いところへ戻す
+    vim.fn.winrestview({ topline = t, lnum = math.min(t + so, total) })
     local bot = vim.fn.line('w$')
     local lo, hi = t + so, bot - so
     if t == 1 then lo = 1 end
     if bot >= total then hi = total end
     if hi < lo then hi = lo end
-    if cur < lo or cur > hi then
-      local lnum = math.max(lo, math.min(cur, hi))
-      vim.fn.winrestview({ topline = t, lnum = lnum })
-    end
+    local lnum = math.max(lo, math.min(cur, hi))
+    vim.fn.winrestview({ topline = t, lnum = lnum })
   end)
 end
 "#;
