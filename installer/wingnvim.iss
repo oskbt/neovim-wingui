@@ -144,6 +144,35 @@ begin
   end;
 end;
 
+function FindWindowExW(Parent, After: HWND; Cls: String; Title: Integer): HWND;
+  external 'FindWindowExW@user32.dll stdcall';
+function IsWindowVisible(H: HWND): Boolean;
+  external 'IsWindowVisible@user32.dll stdcall';
+function GetWindowThreadProcessId(H: HWND; var Pid: Cardinal): Cardinal;
+  external 'GetWindowThreadProcessId@user32.dll stdcall';
+
+// 窓のクラス名 Cls の隠れた窓 (トレイなしで残った待機ウィンドウ、終了待ちの窓) を、nvim ごと止める。
+// 見えない窓は再起動マネージャーが閉じられず、インストールが止まる。編集中の内容は持っていない
+procedure KillHiddenWindows(Cls: String);
+var
+  H: HWND;
+  Pid: Cardinal;
+  Code: Integer;
+begin
+  H := FindWindowExW(0, 0, Cls, 0);
+  while H <> 0 do
+  begin
+    if not IsWindowVisible(H) then
+    begin
+      Pid := 0;
+      GetWindowThreadProcessId(H, Pid);
+      if Pid <> 0 then
+        Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /PID ' + IntToStr(Pid), '', SW_HIDE, ewWaitUntilTerminated, Code);
+    end;
+    H := FindWindowExW(0, H, Cls, 0);
+  end;
+end;
+
 procedure ExitTray();
 var
   Running: Boolean;
@@ -155,6 +184,8 @@ begin
   // 待機ウィンドウの nvim が終わるのを待つ
   if Running then
     Sleep(1500);
+  KillHiddenWindows('wingnvim');
+  KillHiddenWindows('neovim-wingui');
 end;
 
 // ユーザー PATH から Dir を除く (1.0.7 までの名前のフォルダ)
