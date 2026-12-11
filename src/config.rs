@@ -34,6 +34,8 @@ pub struct Config {
     pub log: bool,
     /// [log] file: 記録するファイル。なければ %TEMP%\wingnvim.log
     pub log_file: Option<String>,
+    /// [gvimrc] file: GUI 用の設定ファイル。nvim の設定を読み終えたあとに読み込む ($MYGVIMRC にも入れる)
+    pub gvimrc: Option<String>,
 }
 
 impl Default for Config {
@@ -52,6 +54,7 @@ impl Default for Config {
             ime_off_in_normal: true,
             log: false,
             log_file: None,
+            gvimrc: None,
         }
     }
 }
@@ -105,6 +108,10 @@ impl Config {
                 ("log", "enabled") => parse_bool(v).map(|b| c.log = b).is_some(),
                 ("log", "file") => {
                     c.log_file = (!v.is_empty()).then(|| v.to_string());
+                    true
+                }
+                ("gvimrc", "file") => {
+                    c.gvimrc = (!v.is_empty()).then(|| v.to_string());
                     true
                 }
                 ("ime", "off_in_normal") => parse_bool(v).map(|b| c.ime_off_in_normal = b).is_some(),
@@ -368,6 +375,15 @@ mod tests {
         let (c, _) = Config::parse("[font]\nsize=14");
         // 名前が空の guifont は既定のフォント名で解釈される (FontSpec::parse)
         assert_eq!(c.guifont().as_deref(), Some(":h14"));
+    }
+
+    #[test]
+    fn gvimrc_setting() {
+        let (c, w) = Config::parse("[gvimrc]\nfile = C:\\local\\app\\vim9\\Vim\\_gvimrc\n");
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(c.gvimrc.as_deref(), Some("C:\\local\\app\\vim9\\Vim\\_gvimrc"));
+        let (c, _) = Config::parse(&default_text());
+        assert!(c.gvimrc.is_none(), "既定では読み込まない");
     }
 
     #[test]

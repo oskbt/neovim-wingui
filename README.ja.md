@@ -96,11 +96,15 @@ off_in_normal = true   ; 挿入モードなどからノーマルモードに戻�
 
 [wsl]
 fix = true             ; WSL のファイルの補正 (既定 true)
+
+[gvimrc]
+file = ~\.vim\_gnvimrc ; GUI 用の設定ファイル (既定なし)
 ```
 
 - フォント・行間は nvim のオプションにも入るので、`_vimrc` の `set guifont=` / `guifontwide=` / `linespace=` があればそちらが勝ちます
 - 書き間違いは、ウィンドウが表示されたときにダイアログで知らせます (その行は無視)
 - `layout = us`: Windows の設定が日本語配列のままでも、キーの位置を US 配列として読みます。IME で日本語入力中の記号は IME に従います。US キーボードしか使わないなら、Windows の設定でハードウェアキーボードを「英語キーボード (101/102 キー)」にするのが確実です (その場合は `auto` のままで US 配列になります)
+- `[gvimrc] file`: nvim は gvimrc を読まないので、ここに書いたファイルを nvim の設定 (`init.vim`) を読み終えたあとに読み込みます。`$MYGVIMRC` にも入ります。gvim の `_gvimrc` をそのまま指定しても、nvim にない設定 (`guioptions` など) の行は飛ばして続きを読みますが、窓の位置を保存するような gvim 専用の処理は外した複製を使うのが安全です
 - `off_in_normal`: 挿入・置換・コマンドライン・ターミナルから、ノーマル・ビジュアルなどのモードに戻ったら IME をオフにします (gvim と同じ動き)。nvim の `'iminsert'` は Windows の IME を動かさないので、GUI 側で切ります
 
 ## 事前起動 (タスクトレイ待機)

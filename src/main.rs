@@ -749,6 +749,7 @@ fn main() {
             let id = app.rpc.request("nvim_exec_lua", vec![Value::from(SETUP_LUA), Value::Array(vec![lua_opts])]);
             // この応答は nvim が起動処理を終えてから返る。それまで「読み込み中」を出す
             app.loading = Some(Loading { id, no_standby });
+            app.source_gvimrc();
             // 設定ファイルの書き間違いは、窓が見えたときにダイアログで知らせる (待機ウィンドウは表示されたとき)
             if !app.standby {
                 app.show_config_warnings();
@@ -767,6 +768,17 @@ fn main() {
         }
     }
 }
+
+/// [gvimrc] file を読み込む Lua。引数はファイル名 (~ と環境変数を展開する)
+const GVIMRC_LUA: &str = r#"
+local f = vim.fn.expand((...))
+if vim.fn.filereadable(f) ~= 1 then
+  vim.notify('wingnvim: [gvimrc] file が見つかりません: ' .. f, vim.log.levels.WARN)
+  return
+end
+vim.env.MYGVIMRC = f
+vim.cmd('silent! source ' .. vim.fn.fnameescape(f))
+"#;
 
 /// nvim 側に仕込む Lua: スクロール位置を rpcnotify で GUI に送る。
 const SETUP_LUA: &str = r#"
@@ -1588,8 +1600,22 @@ impl App {
                 vec![Value::from("local f = vim.env.MYVIMRC if f and f ~= '' then vim.cmd.source({ args = { f }, magic = { file = false } }) end"), Value::Array(vec![])],
             );
         }
+        if source_vimrc {
+            self.source_gvimrc();
+        }
         self.cfg_warn = warn;
         self.show_config_warnings();
+    }
+
+    /// [gvimrc] file の GUI 用の設定を読み込む。nvim は gvimrc を読まないので GUI が読む。
+    /// gvim 用のファイルには nvim にない設定 (guioptions など) が混ざるので、エラーの行は飛ばして続ける。
+    /// 中で lines / columns を変えられても窓の大きさが正しいので、読んだあとに大きさを送り直す
+    fn source_gvimrc(&mut self) {
+        let Some(f) = self.cfg.gvimrc.clone() else { return };
+        log(&format!("source gvimrc {f}"));
+        self.rpc.notify("nvim_exec_lua", vec![Value::from(GVIMRC_LUA), Value::Array(vec![Value::from(f)])]);
+        let (c, r) = self.grid_size();
+        self.rpc.try_resize(c, r);
     }
 
     /// nvim が「Press ENTER」などの表示で止まっていたら、それを閉じる。止まっているあいだ nvim は
