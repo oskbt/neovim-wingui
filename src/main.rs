@@ -1876,6 +1876,23 @@ impl App {
         }
     }
 
+    /// 今の画面を描く (WM_PAINT と、待機ウィンドウの描画の準備から呼ぶ)
+    fn paint_now(&mut self) {
+        let t = std::time::Instant::now();
+        let hwnd = self.hwnd;
+        let (w, h) = self.client;
+        let bars = self.bars();
+        let tabbar = self.tab_layout();
+        let sel = self.sel_range();
+        let notice = self.loading.as_ref().map(|l| l.lines()).unwrap_or_default();
+        let App { renderer, grid, preedit, .. } = self;
+        renderer.paint(hwnd, w, h, grid, preedit, &bars, &tabbar, sel, &notice);
+        let ms = t.elapsed().as_millis();
+        if ms >= 50 {
+            log(&format!("paint took {ms} ms"));
+        }
+    }
+
     /// タイトルバーの色をタブバーと同じ色 (背景を前景側へ 10% 寄せた色) に合わせる
     fn apply_caption_colors(&self) {
         let bar = render::blend(self.grid.default_bg, self.grid.default_fg, 0.10);
@@ -2010,6 +2027,13 @@ impl App {
                     if self.loading.as_ref().is_some_and(|l| l.id == id) {
                         log("nvim ready");
                         self.loading = None;
+                        if self.standby {
+                            // 最初の描画は遅い (Direct2D・フォントの準備で 100 ms 以上かかることがある)。
+                            // 隠れているうちに一度描いておき、表示したときにすぐ文字が出るようにする
+                            let t = std::time::Instant::now();
+                            self.paint_now();
+                            log(&format!("standby: first paint done in {} ms", t.elapsed().as_millis()));
+                        }
                         if std::env::var_os("NVIMGUI_LOG").is_some() {
                             // ログを取っているときは、ふだんから nvim が応答しているか見張る (止まった時刻と長さを残す)
                             unsafe {
@@ -2242,15 +2266,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
             BeginPaint(hwnd, &mut ps);
-            with_app(|a| {
-                let (w, h) = a.client;
-                let bars = a.bars();
-                let tabbar = a.tab_layout();
-                let sel = a.sel_range();
-                let notice = a.loading.as_ref().map(|l| l.lines()).unwrap_or_default();
-                let App { renderer, grid, preedit, .. } = a;
-                renderer.paint(hwnd, w, h, grid, preedit, &bars, &tabbar, sel, &notice);
-            });
+            with_app(|a| a.paint_now());
             let _ = EndPaint(hwnd, &ps);
             LRESULT(0)
         }
