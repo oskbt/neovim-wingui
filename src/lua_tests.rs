@@ -587,7 +587,10 @@ fn wins_report_geometry() {
         eq('幅', e[4], vim.api.nvim_win_get_width(w))
         eq('高さ', e[5], vim.api.nvim_win_get_height(w))
         eq('総行数', e[7], 120)
+        eq('ステータス行あり', e[8], 1)
       end
+      vim.o.laststatus = 3
+      eq('全体のステータス行だけ', nvimgui_wins()[1][8], 0)
     "#);
 }
 

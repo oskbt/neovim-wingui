@@ -13,6 +13,8 @@ pub struct WinInfo {
     pub height: i64,
     pub topline: i64,
     pub total: i64,
+    /// 自分のステータス行があるか (laststatus が 0・3 ならない)
+    pub status: bool,
 }
 
 /// 画面の寸法
@@ -79,14 +81,17 @@ pub fn bars(wins: &[WinInfo], m: &Metrics) -> Vec<BarGeom> {
             .filter(|o| o.id != w.id && o.row >= w.row + w.height && o.col < w.col + w.width && o.col + o.width > w.col)
             .map(|o| o.row)
             .min();
-        let h = match below {
-            Some(r) => (r - w.row) as f32 * m.ch,
-            None => m.client_h - y,
-        };
         let (x, bw) = if w.col + w.width >= m.cols {
             (m.cols as f32 * m.cw, SCROLLBAR_W)
         } else {
             ((w.col + w.width) as f32 * m.cw, m.cw)
+        };
+        let h = match below {
+            Some(r) => (r - w.row) as f32 * m.ch,
+            // 区切り列に重ねるバーは、区切りの終わり (自分のステータス行) まで。その下はコマンドライン
+            // (laststatus=3 なら全体のステータス行) で、そこまで伸ばすと文字に線が重なる
+            None if bw < SCROLLBAR_W => (w.height + w.status as i64) as f32 * m.ch,
+            None => m.client_h - y,
         };
         let (thumb_y, thumb_h) = thumb(w, h);
         out.push(BarGeom {
@@ -207,7 +212,7 @@ mod tests {
     }
 
     fn win(id: i64, row: i64, col: i64, width: i64, height: i64, topline: i64, total: i64) -> WinInfo {
-        WinInfo { id, row, col, width, height, topline, total }
+        WinInfo { id, row, col, width, height, topline, total, status: true }
     }
 
     // ===== グリッドの大きさ・セル =====
@@ -307,6 +312,10 @@ mod tests {
         let wins = [win(1, 0, 0, 39, 22, 1, 100), win(2, 0, 40, 40, 22, 1, 100)];
         let b = bars(&wins, &mm);
         assert_eq!(b[0].x, 39.0 * CW, "左の窓のバーは区切り列");
+        // 区切りのバーは自分のステータス行まで (コマンドラインには掛からない)。ステータス行がなければ窓の高さだけ
+        assert_eq!(b[0].y + b[0].h, mm.top + 23.0 * CH);
+        let no_status = [WinInfo { status: false, ..wins[0] }, wins[1]];
+        assert_eq!(bars(&no_status, &mm)[0].h, 22.0 * CH);
         assert_eq!(b[0].w, CW);
         assert!(b[0].sep);
         assert_eq!(b[1].x, 80.0 * CW, "右の窓は外側");

@@ -19,7 +19,6 @@ pub struct Rpc {
     stdin: Mutex<std::process::ChildStdin>,
     next_id: AtomicU64,
     pub rx: Receiver<Msg>,
-    #[allow(dead_code)]
     child: Child,
     /// nvim の標準エラー出力 (起動失敗時の表示用)
     pub stderr: Arc<Mutex<String>>,
@@ -79,6 +78,15 @@ impl Rpc {
             }
         });
         Ok(rpc)
+    }
+
+    /// nvim を子プロセス (LSP サーバーなど) ごと止める
+    pub fn kill_tree(&self) {
+        use std::os::windows::process::CommandExt;
+        let _ = Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &self.child.id().to_string()])
+            .creation_flags(0x0800_0000)
+            .output();
     }
 
     fn send(&self, v: Value) {

@@ -45,11 +45,14 @@ pub fn tray_class() -> windows::core::HSTRING {
 pub const WM_STANDBY_TAKEN: u32 = 0x8000 + 4; // WM_APP + 4
 /// 待機ウィンドウから: 読み込んだ設定ファイル (_vimrc など) が変わったので閉じる。作り直してほしい
 pub const WM_STANDBY_STALE: u32 = 0x8000 + 6; // WM_APP + 6
+/// トレイから表示中の窓へ: 設定 (wingnvim.ini と nvim の設定) を読み直してほしい
+pub const WM_RELOAD_CONFIG: u32 = 0x8000 + 9; // WM_APP + 9 (7・8 は main.rs が使う)
 const WM_TRAYICON: u32 = 0x8000 + 5;
 const TIMER_CHECK: usize = 1;
 const CMD_NEW: usize = 1;
 const CMD_CONFIG: usize = 2;
 const CMD_EXIT: usize = 3;
+const CMD_RELOAD: usize = 4;
 /// 待機ウィンドウの目印 (ウィンドウのプロパティ)
 pub const STANDBY_PROP: PCWSTR = w!("nvimgui_standby");
 /// 1.0.1 までの自動開始の登録先。Windows はここに登録したアプリをサインインから数分遅らせて起動するので、
@@ -98,17 +101,22 @@ fn exe() -> std::path::PathBuf {
 }
 
 /// 設定ファイルが変わっていたら読み直す: [tray] enabled = false なら終了、そうでなければ
-/// 待機ウィンドウを作り直す (フォントなどを新しい設定で用意し直す)
-unsafe fn check_config(hwnd: HWND) {
+/// 待機ウィンドウを作り直す (フォントなどを新しい設定で用意し直す)。
+/// force: 変わっていなくても読み直す (メニューの「設定を再読込」。nvim の設定も新しい待機ウィンドウが読み直す)
+unsafe fn check_config(hwnd: HWND, force: bool) {
     let now = cfg_mtime();
     let changed = TRAY.with(|t| {
         let mut t = t.borrow_mut();
         let Some(t) = t.as_mut() else { return false };
-        if t.cfg_mtime == now {
+        if t.cfg_mtime == now && !force {
             return false;
         }
         t.cfg_mtime = now;
         t.failures = 0;
+        if force {
+            // 続けて作り直したときの待ち時間も解く
+            t.hold_until = None;
+        }
         true
     });
     if !changed {
@@ -296,6 +304,7 @@ unsafe fn build_menu() -> Option<HMENU> {
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
     let _ = AppendMenuW(menu, MF_STRING, CMD_NEW, w!("新しいウィンドウ(&N)"));
     let _ = AppendMenuW(menu, MF_STRING, CMD_CONFIG, w!("設定ファイルを開く(&S)"));
+    let _ = AppendMenuW(menu, MF_STRING, CMD_RELOAD, w!("設定を再読込(&R)"));
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
     let _ = AppendMenuW(menu, MF_STRING, CMD_EXIT, w!("終了(&X)"));
     Some(menu)
@@ -342,6 +351,24 @@ unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                     let _ = std::process::Command::new(exe()).spawn();
                 }
                 CMD_CONFIG => open_config(),
+                CMD_RELOAD => {
+                    // 表示中の窓にも読み直させる (待機ウィンドウは下で作り直す)
+                    let mut after = HWND::default();
+                    while let Ok(h) = FindWindowExW(None, after, w!("wingnvim"), None) {
+                        if h.0.is_null() {
+                            break;
+                        }
+                        if IsWindowVisible(h).as_bool() && same_instance(h) {
+                            let _ = PostMessageW(h, WM_RELOAD_CONFIG, WPARAM(0), LPARAM(0));
+                        }
+                        after = h;
+                    }
+                    check_config(hwnd, true);
+                    // 設定で待機をやめたなら、ここでトレイは終わっている
+                    if IsWindow(hwnd).as_bool() {
+                        ensure_standby();
+                    }
+                }
                 CMD_EXIT => quit(hwnd),
                 _ => {}
             }
@@ -366,7 +393,7 @@ unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
         }
         WM_TIMER => {
             if wparam.0 == TIMER_CHECK {
-                check_config(hwnd);
+                check_config(hwnd, false);
                 ensure_standby();
             }
             LRESULT(0)
@@ -491,8 +518,8 @@ mod tests {
             let version = format!("wingnvim {}", env!("CARGO_PKG_VERSION"));
             assert_eq!(items[0], (version, true));
             let names: Vec<&str> = items.iter().map(|(s, _)| s.as_str()).collect();
-            assert_eq!(names, [names[0], "", "新しいウィンドウ(&N)", "設定ファイルを開く(&S)", "", "終了(&X)"]);
-            assert!(!items[2].1 && !items[5].1, "ふつうの項目は押せる");
+            assert_eq!(names, [names[0], "", "新しいウィンドウ(&N)", "設定ファイルを開く(&S)", "設定を再読込(&R)", "", "終了(&X)"]);
+            assert!(!items[2].1 && !items[4].1 && !items[6].1, "ふつうの項目は押せる");
         }
     }
 }

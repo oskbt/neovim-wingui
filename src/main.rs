@@ -59,6 +59,49 @@ const DEFAULT_PT: f32 = 12.0;
 const TIP_TIMER: usize = 1;
 /// 待機ウィンドウ: 読み込んだスクリプトが変わっていないか調べる
 const WATCH_TIMER: usize = 2;
+/// nvim が応答しているかの見張り (1 秒ごと)。閉じる途中と、ログを取っているときだけ動かす
+const HEALTH_TIMER: usize = 3;
+/// 窓を隠して終了を待つ上限。超えたら nvim を止める
+const HIDDEN_KILL_MS: u128 = 60_000;
+/// 窓を隠したあとも nvim が答え続けたら、終了に失敗したとみなして窓を戻すまでの時間
+const HIDDEN_ALIVE_MS: u128 = 15_000;
+/// 窓を隠す (wparam 0)・戻す (wparam 1)。App を借用していない所で行う
+const WM_SHOW_HIDE: u32 = 0x8000 + 8; // WM_APP + 8
+/// ディスクを起こし終えた知らせ (wparam = 仕事の番号)
+const WM_WAKE_DONE: u32 = 0x8000 + 7; // WM_APP + 7 (4〜6 は tray.rs が使う)
+/// フォーカスを失ってからこれより短ければ、ディスクはまだ回っているとみなして待たない
+const WAKE_AFTER_MS: u128 = 60_000;
+
+/// ディスクを起こしたあとにやること
+enum WakeThen {
+    Focus,
+    Open(Vec<String>, i64, i64),
+}
+
+/// 別スレッドでファイルに触れて、止まっているディスクを起こす。終わったら WM_WAKE_DONE を送る。
+/// nvim に先に触らせると、ディスクが回り出すまで nvim 全体が止まる
+fn wake_disks(hwnd: HWND, id: u64, files: Vec<String>) {
+    let h = hwnd.0 as isize;
+    std::thread::spawn(move || {
+        use std::io::Read;
+        let t = std::time::Instant::now();
+        for f in &files {
+            // 更新確認 (stat) と読み込みの両方に備えて、情報と先頭 1 バイトを読む
+            let _ = std::fs::metadata(f);
+            if let Ok(mut file) = std::fs::File::open(f) {
+                let _ = file.read(&mut [0u8; 1]);
+            }
+        }
+        log(&format!("wake: job {id}, {} files took {} ms", files.len(), t.elapsed().as_millis()));
+        unsafe {
+            let _ = PostMessageW(HWND(h as *mut _), WM_WAKE_DONE, WPARAM(id as usize), LPARAM(0));
+        }
+    });
+}
+/// nvim_get_mode (固まっていても入力待ちなら答える) にこれだけ答えなければ「応答なし」とみなす
+const UNRESPONSIVE_MS: u128 = 2000;
+/// 閉じる途中で nvim を待つのがこれを超えたら、強制的に閉じるか聞く
+const FORCE_ASK_MS: u128 = 3000;
 /// タブの最大幅と最小幅。枚数が増えると最小幅まで縮め、それ以上は段を増やす
 
 #[derive(serde::Serialize, serde::Deserialize, Default)]
@@ -142,6 +185,27 @@ struct App {
     closing: Option<Closing>,
     /// 次に出すダイアログ (WM_SHOW_DIALOG で取り出す)
     dialog_due: Option<Dialog>,
+    /// 閉じる途中で nvim の応答 (または終了) を待ち始めた時刻
+    close_wait: Option<std::time::Instant>,
+    /// 強制的に閉じるかを (自動で) 聞いた
+    force_asked: bool,
+    /// 見張りの nvim_get_mode (request id, 送った時刻)
+    probe: Option<(u64, std::time::Instant)>,
+    /// 「Press ENTER」の確認待ち (nvim_get_mode の id, サイズが食い違っているときだけ閉じるか)
+    prompt_probe: Option<(u64, bool)>,
+    /// 応答しなくなった時刻 (見張りが気づいた)
+    unresponsive_since: Option<std::time::Instant>,
+    /// 最後に見た nvim の状態: 入力待ちで止まっている (Press ENTER・確認など)
+    blocking: Option<String>,
+    /// 読み込んでいるバッファのファイル (フォーカスを失ったときに nvim から届く)
+    watch_files: Vec<String>,
+    /// フォーカスを失った時刻
+    focus_lost: Option<std::time::Instant>,
+    /// ディスクを起こしている最中の仕事
+    wake_jobs: std::collections::HashMap<u64, WakeThen>,
+    wake_next: u64,
+    /// 終了を指示して窓を隠した時刻 (nvim の終了は裏で待つ)
+    hide_since: Option<std::time::Instant>,
     last_mouse_cell: (i64, i64),
     attached: bool,
     client: (u32, u32),
@@ -222,6 +286,8 @@ enum Dialog {
     Warn(String),
     /// 出してから終了する (nvim が起動直後に終わったときなど)
     Fatal(String),
+    /// nvim が応答しない: 強制的に閉じるか聞く (理由)
+    ForceClose(String),
 }
 /// タブドラッグとみなす移動量 (px)
 const TAB_DRAG_THRESHOLD: i32 = 8;
@@ -617,6 +683,17 @@ fn main() {
                 closing: None,
                 sel: None,
                 dialog_due: None,
+                close_wait: None,
+                force_asked: false,
+                probe: None,
+                prompt_probe: None,
+                unresponsive_since: None,
+                blocking: None,
+                watch_files: Vec::new(),
+                focus_lost: None,
+                wake_jobs: std::collections::HashMap::new(),
+                wake_next: 0,
+                hide_since: None,
                 last_mouse_cell: (-1, -1),
                 attached: false,
                 client: (0, 0),
@@ -711,10 +788,27 @@ local function send()
         vim.fn.line('w0', w), vim.api.nvim_buf_line_count(buf) })
     end
   end
+  -- 8 番目: 自分のステータス行の行数 (laststatus=2、または 1 で窓が複数のとき 1)
+  local ls = vim.o.laststatus
+  local own = (ls == 2 or (ls == 1 and #list > 1)) and 1 or 0
+  for _, e in ipairs(list) do e[8] = own end
   if ch then vim.rpcnotify(ch, 'nvimgui_wins', list) end
   return list
 end
 _G.nvimgui_wins = send
+-- 読み込んでいるバッファのファイル名を GUI に送る。GUI はフォーカスが戻ったとき、
+-- 止まっているディスクを先に起こしてから nvim に知らせる (nvim の更新確認は同期で、ディスクを待つあいだ全体が止まる)
+_G.nvimgui_report_files = function()
+  local list = {}
+  for _, b in ipairs(vim.api.nvim_list_bufs()) do
+    if #list < 500 and vim.api.nvim_buf_is_loaded(b) and vim.bo[b].buftype == '' then
+      local n = vim.api.nvim_buf_get_name(b)
+      if n ~= '' then table.insert(list, n) end
+    end
+  end
+  if ch then vim.rpcnotify(ch, 'nvimgui_files', list) end
+  return list
+end
 if ch then
   local g = vim.api.nvim_create_augroup('nvimgui', { clear = true })
   vim.api.nvim_create_autocmd(
@@ -1087,6 +1181,7 @@ impl App {
             tabs::Hit::Bar => return true,
             tabs::Hit::Plus => {
                 if button == WM_LBUTTONDOWN {
+                    self.dismiss_prompt(false);
                     self.rpc.notify("nvim_command", vec![Value::from("tabnew")]);
                 }
                 return true;
@@ -1095,6 +1190,9 @@ impl App {
             tabs::Hit::Close(i) => (i, true),
         };
         let handle = self.grid.tabs[i].0.clone();
+        if button == WM_MBUTTONDOWN || button == WM_LBUTTONDOWN {
+            self.dismiss_prompt(false);
+        }
         if button == WM_MBUTTONDOWN || (button == WM_LBUTTONDOWN && on_close) {
             self.rpc.request(
                 "nvim_exec_lua",
@@ -1365,8 +1463,16 @@ impl App {
 
     /// 閉じる手順の開始: 変更のあるバッファを問い合わせる
     fn begin_close(&mut self) {
-        if self.closing.is_some() {
+        if self.closing.is_some() || self.close_wait.is_some() {
+            // 閉じる途中でもう一度 X: nvim が止まっていれば強制的に閉じるか聞く
+            self.offer_force_close(true);
             return;
+        }
+        log("close: begin");
+        self.close_wait = Some(std::time::Instant::now());
+        self.force_asked = false;
+        unsafe {
+            SetTimer(self.hwnd, HEALTH_TIMER, 1000, None);
         }
         let id = self.rpc.request("nvim_exec_lua", vec![Value::from("return nvimgui_modified()"), Value::Array(vec![])]);
         self.closing = Some(Closing { list: Vec::new(), idx: 0, req: Some((id, ClosePhase::List)) });
@@ -1377,12 +1483,25 @@ impl App {
         let Some(c) = &mut self.closing else { return };
         if c.idx >= c.list.len() {
             self.closing = None;
+            log("close: qall");
+            self.close_wait = Some(std::time::Instant::now());
+            // nvim の終了処理 (プラグインの後始末など) が長引いても待たせないよう、窓は先に隠す。
+            // 窓の位置は見えているうちに保存する
+            if !self.standby {
+                self.save_state();
+                self.hide_since = Some(std::time::Instant::now());
+                // 隠すとフォーカスの知らせが同期で届く。App を借用中なので、借用の外で隠す
+                unsafe {
+                    let _ = PostMessageW(self.hwnd, WM_SHOW_HIDE, WPARAM(0), LPARAM(0));
+                }
+            }
             self.rpc.notify("nvim_command", vec![Value::from("qall!")]);
             return;
         }
         let b = c.list[c.idx].0;
         let id = self.rpc.request("nvim_exec_lua", vec![Value::from("nvimgui_show_buf(...)"), Value::Array(vec![Value::from(b)])]);
         c.req = Some((id, ClosePhase::Show));
+        self.close_wait = Some(std::time::Instant::now());
     }
 
     /// 待機ウィンドウ: 読み込んだスクリプトの一覧 ({ スクリプト, 除外する場所 }) から監視を始める
@@ -1413,6 +1532,185 @@ impl App {
         )));
     }
 
+    /// 見張り (HEALTH_TIMER): nvim_get_mode を送り、答えがなければ応答なしとみなしてログに残す。
+    /// 閉じる途中で nvim を待ちすぎたら強制的に閉じるか聞く
+    fn health_tick(&mut self) {
+        let now = std::time::Instant::now();
+        match self.probe {
+            Some((_, sent)) => {
+                if self.unresponsive_since.is_none() && now.duration_since(sent).as_millis() >= UNRESPONSIVE_MS {
+                    self.unresponsive_since = Some(sent);
+                    log(&format!("health: nvim unresponsive (no answer to nvim_get_mode for {} ms)", now.duration_since(sent).as_millis()));
+                }
+            }
+            None => {
+                let id = self.rpc.request("nvim_get_mode", vec![]);
+                self.probe = Some((id, now));
+            }
+        }
+        self.offer_force_close(false);
+        if self.close_wait.is_none() && std::env::var_os("NVIMGUI_LOG").is_none() {
+            unsafe {
+                let _ = KillTimer(self.hwnd, HEALTH_TIMER);
+            }
+        }
+    }
+
+    /// トレイの「設定を再読込」: wingnvim.ini を読み直し、nvim の設定 ($MYVIMRC) を読み込み直す
+    fn reload_config(&mut self) {
+        let (new, warn) = config::load();
+        log("reload config");
+        // 起動時と同じく ini の値を先に入れる (_vimrc に set guifont= などがあればそちらが勝つ)。変わったものだけ
+        let set = |name: &str, v: Value| {
+            self.rpc.notify("nvim_set_option_value", vec![Value::from(name), v, Value::Map(vec![])]);
+        };
+        if new.guifont() != self.cfg.guifont() {
+            if let Some(f) = new.guifont() {
+                set("guifont", Value::from(f));
+            }
+        }
+        if new.wide != self.cfg.wide {
+            set("guifontwide", Value::from(new.wide.clone().unwrap_or_default()));
+        }
+        if new.linespace != self.cfg.linespace {
+            set("linespace", Value::from(new.linespace as i64));
+        }
+        self.cfg = new;
+        self.rpc.request(
+            "nvim_exec_lua",
+            vec![Value::from("local f = vim.env.MYVIMRC if f and f ~= '' then vim.cmd.source({ args = { f }, magic = { file = false } }) end"), Value::Array(vec![])],
+        );
+        self.cfg_warn = warn;
+        self.show_config_warnings();
+    }
+
+    /// nvim が「Press ENTER」などの表示で止まっていたら、それを閉じる。止まっているあいだ nvim は
+    /// サイズ変更もタブの切り替えも後回しにするので、画面が古いサイズのまま切れて見え、操作も効かない。
+    /// only_stale: グリッドの大きさが窓と食い違っているときだけ閉じる (サイズ変更から呼ぶ)
+    fn dismiss_prompt(&mut self, only_stale: bool) {
+        match &mut self.prompt_probe {
+            Some((_, stale)) => *stale = *stale && only_stale,
+            None => self.prompt_probe = Some((self.rpc.request("nvim_get_mode", vec![]), only_stale)),
+        }
+    }
+
+    /// dismiss_prompt の応答。そのものなら true
+    fn on_prompt_response(&mut self, id: u64, res: &Result<Value, Value>) -> bool {
+        let Some((pid, only_stale)) = self.prompt_probe else { return false };
+        if pid != id {
+            return false;
+        }
+        self.prompt_probe = None;
+        let get = |k: &str| -> Option<&Value> {
+            res.as_ref().ok()?.as_map()?.iter().find(|(key, _)| key.as_str() == Some(k)).map(|(_, v)| v)
+        };
+        let blocking = get("blocking").and_then(|v| v.as_bool()).unwrap_or(false);
+        let mode = get("mode").and_then(|v| v.as_str()).unwrap_or("");
+        let (c, r) = self.grid_size();
+        let stale = (self.grid.cols as i64, self.grid.rows as i64) != (c, r);
+        if blocking && mode.starts_with('r') && (!only_stale || stale) {
+            log(&format!("prompt: dismiss (mode {mode})"));
+            // -- More -- は q で抜ける (Enter だと 1 行進むだけ)
+            let key = if mode == "rm" { "q" } else { "<CR>" };
+            self.rpc.notify("nvim_input", vec![Value::from(key)]);
+        }
+        true
+    }
+
+    /// 見張りの応答。見張りのものなら true
+    fn on_probe_response(&mut self, id: u64, res: &Result<Value, Value>) -> bool {
+        let Some((pid, sent)) = self.probe else { return false };
+        if pid != id {
+            return false;
+        }
+        self.probe = None;
+        if let Some(since) = self.unresponsive_since.take() {
+            log(&format!("health: nvim responsive again after {} ms", since.elapsed().as_millis()));
+        }
+        let get = |k: &str| -> Option<&Value> {
+            res.as_ref().ok()?.as_map()?.iter().find(|(key, _)| key.as_str() == Some(k)).map(|(_, v)| v)
+        };
+        let blocking = get("blocking").and_then(|v| v.as_bool()).unwrap_or(false);
+        let mode = get("mode").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        // input() などの入力待ちは blocking にならない (モードが c や r になる)
+        let input_mode = mode.starts_with('c') || mode.starts_with('r');
+        let now = if blocking { Some(mode) } else { None };
+        if now != self.blocking {
+            match &now {
+                Some(m) => log(&format!("health: nvim blocked waiting for input (mode {m})")),
+                None => log("health: nvim no longer blocked"),
+            }
+            self.blocking = now;
+        }
+        // 窓を隠したあとも nvim が答える: 入力を待っているならすぐ窓を戻す。
+        // 答えるだけなら終了処理の途中かもしれない (待つあいだも答えるものがある) ので、長く続いたときだけ戻す
+        if let Some(h) = self.hide_since {
+            let after = sent.saturating_duration_since(h).as_millis();
+            if (self.blocking.is_some() || input_mode) && after >= 1000 {
+                self.unhide("nvim is waiting for input");
+            } else if after >= HIDDEN_ALIVE_MS {
+                self.unhide("nvim still alive after qall");
+            }
+        }
+        true
+    }
+
+    /// 終了待ちで隠した窓を戻す
+    fn unhide(&mut self, why: &str) {
+        if self.hide_since.take().is_some() {
+            log(&format!("close: show window again ({why})"));
+            self.close_wait = None;
+            unsafe {
+                let _ = PostMessageW(self.hwnd, WM_SHOW_HIDE, WPARAM(1), LPARAM(0));
+            }
+        }
+    }
+
+    /// nvim が止まっていて閉じられないなら、強制的に閉じるか聞く。
+    /// by_user: X をもう一度押した (すぐ聞く・何度でも聞く)。false なら見張りから (待ちすぎたら 1 回だけ)
+    fn offer_force_close(&mut self, by_user: bool) {
+        let Some(since) = self.close_wait else { return };
+        // 窓を隠して終了を待っているあいだは聞かない。待ちすぎたら止める (保存の確認は済んでいる)
+        if let Some(h) = self.hide_since {
+            if h.elapsed().as_millis() >= HIDDEN_KILL_MS {
+                log("close: nvim did not exit while hidden");
+                self.force_close();
+            }
+            return;
+        }
+        if self.dialog_due.is_some() {
+            return;
+        }
+        let waited = since.elapsed().as_millis();
+        if !by_user && (self.force_asked || waited < FORCE_ASK_MS) {
+            return;
+        }
+        let reason = if self.unresponsive_since.is_some() {
+            "nvim が処理中のまま応答しません。".to_string()
+        } else if let Some(m) = &self.blocking {
+            format!("nvim が入力を待って止まっています (モード {m})。\n画面下の「Press ENTER」や確認のメッセージに答えると、閉じる処理が続きます。")
+        } else if by_user && waited >= 1000 {
+            "nvim の応答を待っています。".to_string()
+        } else {
+            return;
+        };
+        log(&format!("close: offer force close after {waited} ms ({})", reason.lines().next().unwrap_or("")));
+        self.force_asked = true;
+        self.queue_dialog(Dialog::ForceClose(reason));
+    }
+
+    /// nvim を (子プロセスごと) 止めて閉じる
+    fn force_close(&mut self) {
+        log("close: force");
+        self.rpc.kill_tree();
+        if !self.standby {
+            self.save_state();
+        }
+        unsafe {
+            PostQuitMessage(0);
+        }
+    }
+
     fn queue_dialog(&mut self, d: Dialog) {
         self.dialog_due = Some(d);
         unsafe {
@@ -1428,8 +1726,10 @@ impl App {
             return false;
         }
         c.req = None;
+        self.close_wait = None;
         match phase {
             ClosePhase::List => {
+                log("close: got modified list");
                 let list: Vec<(i64, String)> = res
                     .as_ref()
                     .ok()
@@ -1460,6 +1760,7 @@ impl App {
                     self.close_step();
                 } else {
                     self.closing = None;
+                    self.close_wait = None;
                     self.queue_dialog(Dialog::Error(format!("保存できませんでした:\n{err}")));
                 }
             }
@@ -1471,7 +1772,10 @@ impl App {
     fn answer_close(&mut self, yes: Option<bool>, path: Option<String>) {
         let Some(c) = &mut self.closing else { return };
         match yes {
-            None => self.closing = None,
+            None => {
+                self.closing = None;
+                self.close_wait = None;
+            }
             Some(false) => {
                 c.idx += 1;
                 self.close_step();
@@ -1483,6 +1787,7 @@ impl App {
                     vec![Value::from("return nvimgui_write_buf(...)"), Value::Array(vec![Value::from(b), Value::from(path.unwrap_or_default())])],
                 );
                 c.req = Some((id, ClosePhase::Write));
+                self.close_wait = Some(std::time::Instant::now());
             }
         }
     }
@@ -1501,6 +1806,58 @@ impl App {
     /// ドロップされたファイルを、ドロップ位置 (row, col) にあるウィンドウで開く。
     /// 複数なら最初を表示し、残りはバッファリストに追加する。
     /// 場所の指定がない (row が負: ダブルクリックなどで渡された) ときは、それぞれ新しいタブで開く。
+    /// フォーカスが戻った: しばらく離れていたなら、ディスクを起こしてから nvim に知らせる
+    fn focus_gained(&mut self) {
+        if !self.attached {
+            return;
+        }
+        // 前の「起こしてから知らせる」は取り消す
+        self.wake_jobs.retain(|_, j| !matches!(j, WakeThen::Focus));
+        let away = self.focus_lost.map(|t| t.elapsed().as_millis() >= WAKE_AFTER_MS).unwrap_or(false);
+        if away && !self.watch_files.is_empty() {
+            self.wake_next += 1;
+            self.wake_jobs.insert(self.wake_next, WakeThen::Focus);
+            wake_disks(self.hwnd, self.wake_next, self.watch_files.clone());
+        } else {
+            self.rpc.notify("nvim_ui_set_focus", vec![Value::from(true)]);
+        }
+    }
+
+    fn focus_lost(&mut self) {
+        if !self.attached {
+            return;
+        }
+        // 起こしている最中に離れたら、得た知らせは送らない
+        let pending = self.wake_jobs.values().any(|j| matches!(j, WakeThen::Focus));
+        self.wake_jobs.retain(|_, j| !matches!(j, WakeThen::Focus));
+        if !pending {
+            self.focus_lost = Some(std::time::Instant::now());
+            self.rpc.notify("nvim_ui_set_focus", vec![Value::from(false)]);
+            self.rpc.notify("nvim_exec_lua", vec![Value::from("nvimgui_report_files()"), Value::Array(vec![])]);
+        }
+    }
+
+    /// ほかから渡されたファイルを開く: ディスクが止まっていても nvim を待たせないよう、先に起こす
+    fn open_files_awake(&mut self, files: &[String], row: i64, col: i64) {
+        if files.is_empty() {
+            return;
+        }
+        self.wake_next += 1;
+        self.wake_jobs.insert(self.wake_next, WakeThen::Open(files.to_vec(), row, col));
+        wake_disks(self.hwnd, self.wake_next, files.to_vec());
+    }
+
+    fn wake_done(&mut self, id: u64) {
+        match self.wake_jobs.remove(&id) {
+            Some(WakeThen::Focus) => {
+                self.focus_lost = None;
+                self.rpc.notify("nvim_ui_set_focus", vec![Value::from(true)]);
+            }
+            Some(WakeThen::Open(files, row, col)) => self.open_files(&files, row, col),
+            None => {}
+        }
+    }
+
     fn open_files(&self, files: &[String], row: i64, col: i64) {
         if files.is_empty() {
             return;
@@ -1618,6 +1975,11 @@ impl App {
                 }
                 Msg::Notify(name, args) => {
                     log(&format!("notify {name} {args:?}"));
+                    if name == "nvimgui_files" {
+                        if let Some(Value::Array(list)) = args.first() {
+                            self.watch_files = list.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect();
+                        }
+                    }
                     if name == "nvimgui_wins" {
                         if let Some(Value::Array(list)) = args.first() {
                             self.wins = list
@@ -1631,6 +1993,7 @@ impl App {
                                         height: a[4].as_i64().unwrap_or(0),
                                         topline: a[5].as_i64().unwrap_or(1),
                                         total: a[6].as_i64().unwrap_or(1),
+                                        status: a.get(7).and_then(|v| v.as_i64()).unwrap_or(1) != 0,
                                     }),
                                     _ => None,
                                 })
@@ -1640,10 +2003,19 @@ impl App {
                     }
                 }
                 Msg::Response(id, _res) => {
+                    if self.on_probe_response(id, &_res) || self.on_prompt_response(id, &_res) {
+                        continue;
+                    }
                     if let Err(e) = &_res { log(&format!("response {id} error {e}")); }
                     if self.loading.as_ref().is_some_and(|l| l.id == id) {
                         log("nvim ready");
                         self.loading = None;
+                        if std::env::var_os("NVIMGUI_LOG").is_some() {
+                            // ログを取っているときは、ふだんから nvim が応答しているか見張る (止まった時刻と長さを残す)
+                            unsafe {
+                                SetTimer(self.hwnd, HEALTH_TIMER, 1000, None);
+                            }
+                        }
                         need_paint = true;
                         if self.standby {
                             let rid = self.rpc.request("nvim_exec_lua", vec![Value::from(standby::SOURCED_SCRIPTS_LUA), Value::Array(vec![])]);
@@ -1706,6 +2078,10 @@ impl App {
     }
 
     fn save_state(&self) {
+        // 終了待ちで隠したあとは、隠す前に保存したものを残す
+        if self.hide_since.is_some() {
+            return;
+        }
         unsafe {
             let mut wp = WINDOWPLACEMENT { length: std::mem::size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
             if GetWindowPlacement(self.hwnd, &mut wp).is_ok() {
@@ -1842,6 +2218,27 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             with_app(|a| a.handle_msgs());
             LRESULT(0)
         }
+        tray::WM_RELOAD_CONFIG => {
+            with_app(|a| {
+                if a.attached && !a.standby {
+                    a.reload_config();
+                }
+            });
+            LRESULT(0)
+        }
+        WM_SHOW_HIDE => {
+            if wparam.0 == 0 {
+                let _ = ShowWindow(hwnd, SW_HIDE);
+            } else {
+                let _ = ShowWindow(hwnd, SW_SHOW);
+                let _ = SetForegroundWindow(hwnd);
+            }
+            LRESULT(0)
+        }
+        WM_WAKE_DONE => {
+            with_app(|a| a.wake_done(wparam.0 as u64));
+            LRESULT(0)
+        }
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
             BeginPaint(hwnd, &mut ps);
@@ -1899,6 +2296,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 if a.attached {
                     let (c, r) = a.grid_size();
                     a.rpc.try_resize(c, r);
+                    if w > 0 && h > 0 {
+                        a.dismiss_prompt(true);
+                    }
                 }
                 a.redraw();
             });
@@ -2290,6 +2690,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(0)
         }
         WM_TIMER => {
+            if wparam.0 == HEALTH_TIMER {
+                with_app(|a| a.health_tick());
+                return LRESULT(0);
+            }
             if wparam.0 == WATCH_TIMER {
                 let changed = with_app(|a| {
                     if !a.standby {
@@ -2357,11 +2761,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
         }
         WM_SETFOCUS => {
-            with_app(|a| if a.attached { a.rpc.notify("nvim_ui_set_focus", vec![Value::from(true)]) });
+            log("focus gained");
+            with_app(|a| a.focus_gained());
             LRESULT(0)
         }
         WM_KILLFOCUS => {
-            with_app(|a| if a.attached { a.rpc.notify("nvim_ui_set_focus", vec![Value::from(false)]) });
+            log("focus lost");
+            with_app(|a| a.focus_lost());
             LRESULT(0)
         }
         WM_COPYDATA => {
@@ -2395,7 +2801,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 });
                 let _ = SetForegroundWindow(hwnd);
             } else {
-                with_app(|a| a.open_files(&files, -1, -1));
+                with_app(|a| a.open_files_awake(&files, -1, -1));
             }
             LRESULT(1)
         }
@@ -2423,7 +2829,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let _ = SetForegroundWindow(hwnd);
             with_app(|a| {
                 let (row, col) = a.cell_at(pt.x, pt.y);
-                a.open_files(&files, row, col);
+                a.open_files_awake(&files, row, col);
             });
             LRESULT(0)
         }
@@ -2468,6 +2874,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 Some(Dialog::Warn(msg)) => {
                     let wtext: Vec<u16> = msg.encode_utf16().chain(std::iter::once(0)).collect();
                     MessageBoxW(hwnd, PCWSTR(wtext.as_ptr()), w!("wingnvim"), MB_ICONWARNING);
+                }
+                Some(Dialog::ForceClose(reason)) => {
+                    let text = format!(
+                        "{reason}\n\n強制的に閉じますか？\n保存していない変更は失われます (スワップファイルが残るので、次に開いたときに復元できます)。\n\n「いいえ」でそのまま待ちます。"
+                    );
+                    let wtext: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+                    let r = MessageBoxW(hwnd, PCWSTR(wtext.as_ptr()), w!("wingnvim"), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2);
+                    log(&format!("close: force close answered {}", if r == IDYES { "yes" } else { "no" }));
+                    if r == IDYES {
+                        with_app(|a| a.force_close());
+                    }
                 }
                 Some(Dialog::Fatal(msg)) => {
                     let wtext: Vec<u16> = msg.encode_utf16().chain(std::iter::once(0)).collect();
