@@ -1,4 +1,4 @@
-//! 設定ファイル neovim-wingui.ini の E2E テスト。実際に窓を起動し、ini の値が nvim と窓に反映されること、
+//! 設定ファイル wingnvim.ini の E2E テスト。実際に窓を起動し、ini の値が nvim と窓に反映されること、
 //! _vimrc 相当の :set で上書きできること、US キーボードの読み替え、トレイ待機の ON/OFF と自動開始の登録を確かめる。
 //!
 //! 画面に窓が出るので普段の `cargo test` では動かさない: `cargo test --release --test e2e_config -- --ignored`。
@@ -15,9 +15,9 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 mod common;
 
-const EXE: &str = env!("CARGO_BIN_EXE_neovim-wingui");
+const EXE: &str = env!("CARGO_BIN_EXE_wingnvim");
 const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
-const RUN_VALUE: &str = "neovim-wingui-e2e-test";
+const RUN_VALUE: &str = "wingnvim-e2e-test";
 const STANDBY_ARGS: &str = r"--clean --listen \\.\pipe\nvimgui-e2e-cfg-sb-{pid}";
 
 fn tmpdir(tag: &str) -> PathBuf {
@@ -44,7 +44,7 @@ fn find_window(pid: u32) -> Option<HWND> {
     unsafe {
         let mut after = HWND::default();
         loop {
-            let h = FindWindowExW(None, after, w!("neovim-wingui"), None).ok()?;
+            let h = FindWindowExW(None, after, w!("wingnvim"), None).ok()?;
             if h.0.is_null() {
                 return None;
             }
@@ -332,7 +332,7 @@ fn e2e_ini_tray_on_off_and_autostart() {
     wait_until("旧方式の登録が消える", 10, || (!run_key_registered()).then_some(()));
     let out = Command::new("schtasks").args(["/query", "/tn", RUN_VALUE, "/xml"]).output().unwrap();
     let v = String::from_utf8_lossy(&out.stdout).to_string();
-    assert!(v.contains("<Arguments>--tray</Arguments>") && v.to_lowercase().contains("neovim-wingui.exe"), "{v}");
+    assert!(v.contains("<Arguments>--tray</Arguments>") && v.to_lowercase().contains("wingnvim.exe"), "{v}");
     assert!(v.contains("<LogonTrigger>") && v.contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"), "{v}");
 
     // 3. autostart = false に書き換えると、トレイが気付いて登録を消す (トレイは続く)
@@ -362,7 +362,7 @@ fn e2e_installer_enable_tray_and_tray_exit() {
     // アップデート・アンインストール前は --tray-exit (または窓への WM_CLOSE) で終わらせる
     run_unregister();
     let dir = tmpdir("cfg-installer");
-    let cfg = dir.join("neovim-wingui.ini");
+    let cfg = dir.join("wingnvim.ini");
     let run = |arg: &str| {
         let st = Command::new(EXE)
             .env("NVIMGUI_INSTANCE", common::instance())

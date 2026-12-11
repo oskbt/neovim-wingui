@@ -1,6 +1,8 @@
-# neovim-wingui
+# wingnvim
 
 A Neovim GUI for Windows. One small native exe, written in Rust on Win32 + Direct2D. No Electron, no web view, no runtime to install.
+
+Formerly **neovim-wingui**. Settings, window position and tray autostart carry over when you upgrade.
 
 [日本語版 README](README.ja.md)
 
@@ -31,19 +33,19 @@ gvim handled all of these. I wanted to enjoy Neovim on Windows too, so I built t
 - F13 to F24, the numeric keypad, and keys that have no Vim name (Muhenkan, Henkan, Eisu, the Apps key, media keys) all reach Neovim (see below)
 - **Keys work like gvim**: Ctrl+symbol follows the characters your keyboard layout produces (on the Japanese layout Ctrl+6 is `<C-6>` and Ctrl+Shift+6 is `<C-^>`). A US keyboard used with the Windows Japanese layout setting can be read as US through the settings file
 - **WSL files** (`\\wsl.localhost\...`): saving keeps the execute bit, new files are LF, and symbolic links are followed
-- **Settings file** `neovim-wingui.ini`: font, line spacing, initial size and tray standby are known before Neovim starts (see below)
+- **Settings file** `wingnvim.ini`: font, line spacing, initial size and tray standby are known before Neovim starts (see below)
 
 Only `ext_linegrid` and `ext_tabline` are used, so what Neovim draws is almost exactly what you get in a terminal. Plugin compatibility problems are rare.
 
 ## Install
 
-Grab a build from [Releases](https://github.com/oskbt/neovim-wingui/releases).
+Grab a build from [Releases](https://github.com/oskbt/wingnvim/releases).
 
-- `neovim-wingui-<version>-setup.exe`: installer. Start menu entry, uninstaller, optional "Edit with neovim-wingui" in the file context menu, optional PATH entry. Works without admin rights
-- `neovim-wingui-<version>-windows-x64.zip`: just the exe. Put it anywhere
+- `wingnvim-<version>-setup.exe`: installer. Start menu entry, uninstaller, optional "Edit with wingnvim" in the file context menu, optional PATH entry. Works without admin rights
+- `wingnvim-<version>-windows-x64.zip`: just the exe. Put it anywhere
 
 The installer and the exe are not code-signed, so when you run a downloaded copy, Microsoft Defender SmartScreen may stop it with "Windows protected your PC". Click "More info" on that screen, then "Run anyway".
-For the zip, right-click it before extracting, choose Properties, and tick "Unblock" so the exe does not get the warning (or run `Unblock-File .\neovim-wingui-<version>-windows-x64.zip` in PowerShell).
+For the zip, right-click it before extracting, choose Properties, and tick "Unblock" so the exe does not get the warning (or run `Unblock-File .\wingnvim-<version>-windows-x64.zip` in PowerShell).
 
 Neovim 0.10 or later is required. `nvim.exe` is looked up in this order: the `NVIMGUI_NVIM` environment variable, `nvim` on `PATH`, then `C:\Program Files\Neovim\bin\nvim.exe`.
 
@@ -52,7 +54,7 @@ The default font is Myrica M 12pt (a Japanese programming font); if it is not in
 ## Usage
 
 ```
-neovim-wingui.exe [nvim arguments...] [files...]
+wingnvim.exe [nvim arguments...] [files...]
 ```
 
 | Option | Meaning |
@@ -64,14 +66,14 @@ neovim-wingui.exe [nvim arguments...] [files...]
 Inside Neovim `g:nvimgui` is set to 1, so you can keep GUI-only settings in your config.
 Example: `if exists('g:nvimgui') | let g:scrollview_disabled = 1 | endif` (nvim-scrollview duplicates the native scrollbar, so turn it off).
 
-## Settings file (neovim-wingui.ini)
+## Settings file (wingnvim.ini)
 
 These are the GUI's own settings, read before Neovim starts, so they apply from the first frame. A file with every default written out ships with both downloads.
 
-- zip: `neovim-wingui.ini` next to the exe
-- installer: `%USERPROFILE%\neovim-wingui.ini`. An existing file is never overwritten, and uninstalling keeps it
+- zip: `wingnvim.ini` next to the exe
+- installer: `%USERPROFILE%\wingnvim.ini`. An existing file is never overwritten, and uninstalling keeps it
 
-Open it in Notepad from the "neovim-wingui settings" Start menu entry, the tray icon menu, or `neovim-wingui.exe --config` (it is created with the defaults if missing). Anything you leave out keeps its default.
+Open it in Notepad from the "wingnvim settings" Start menu entry, the tray icon menu, or `wingnvim.exe --config` (it is created with the defaults if missing). Anything you leave out keeps its default.
 
 ```ini
 [font]
@@ -108,8 +110,8 @@ fix = true                       ; WSL file fixes (default true)
 With many plugins Neovim can take seconds to start. Pick "Stay in the notification area" in the installer (selected by default), or set `[tray] enabled = true`, and the GUI stays in the notification area and keeps one hidden window with Neovim already started.
 A normal launch (including double-clicking a file) hands its working directory and files to that window, shows it, and the tray immediately prepares the next one.
 
-- Start it by hand with `neovim-wingui.exe --tray`. Double-click the tray icon for a new window
-- `autostart = true` registers a Task Scheduler task that runs at log on (named `neovim-wingui`). Unlike the Startup (Run key) entries, it starts right after you sign in
+- Start it by hand with `wingnvim.exe --tray`. Double-click the tray icon for a new window
+- `autostart = true` registers a Task Scheduler task that runs at log on (named `wingnvim`). Unlike the Startup (Run key) entries, it starts right after you sign in
 - If no standby window is ready and a window starts normally, it shows a "starting" notice in the middle until Neovim finishes loading
 - Launches with Neovim options such as `-d` start normally, because those options only work at startup
 - The standby Neovim starts in your home directory and `:cd`s to the launch directory when shown
@@ -118,7 +120,7 @@ A normal launch (including double-clicking a file) hands its working directory a
 
 ### Note on elevated windows
 
-Keys produced by non-elevated tools such as PowerToys Keyboard Manager never reach a window that runs as administrator (Windows UIPI). If you remap keys to F13 and friends with PowerToys, start neovim-wingui without elevation, or run PowerToys as administrator.
+Keys produced by non-elevated tools such as PowerToys Keyboard Manager never reach a window that runs as administrator (Windows UIPI). If you remap keys to F13 and friends with PowerToys, start wingnvim without elevation, or run PowerToys as administrator.
 
 ## Keys that have no Vim name
 
@@ -141,10 +143,10 @@ Stable Rust and the Windows SDK are all you need. Dependencies are the `windows`
 
 ```powershell
 cargo build --release
-.\target\release\neovim-wingui.exe
+.\target\release\wingnvim.exe
 ```
 
-The installer is built with [Inno Setup](https://jrsoftware.org/isinfo.php) from `installer\neovim-wingui.iss`. `installer\build-release.ps1` builds the exe, the installer and the zip into `dist\`. The version comes from `Cargo.toml` only.
+The installer is built with [Inno Setup](https://jrsoftware.org/isinfo.php) from `installer\wingnvim.iss`. `installer\build-release.ps1` builds the exe, the installer and the zip into `dist\`. The version comes from `Cargo.toml` only.
 
 Releases are built by GitHub Actions: bump `version` in `Cargo.toml` and push, then push a tag `v<version>`. The workflow builds and tests it and attaches the installer and the zip to a draft release; publish it from the Releases page after writing the notes.
 

@@ -1,4 +1,4 @@
-//! E2E テストの共通部分: テストで起動する窓・トレイを本物 (ふだん使っている neovim-wingui) と分ける。
+//! E2E テストの共通部分: テストで起動する窓・トレイを本物 (ふだん使っている wingnvim) と分ける。
 //! 環境変数 NVIMGUI_INSTANCE を付けて起動すると、同じ値の窓・トレイとだけファイルの受け渡しや
 //! 待機ウィンドウの利用をする (src/tray.rs の instance_tag)。テストの窓探しもこの範囲に絞る。
 #![allow(dead_code)]
@@ -24,16 +24,16 @@ pub fn mine(h: HWND) -> bool {
 
 /// このテストの範囲のトレイの窓
 pub fn tray_window() -> Option<HWND> {
-    let class: HSTRING = format!("neovim-wingui-tray-{}", instance()).into();
+    let class: HSTRING = format!("wingnvim-tray-{}", instance()).into();
     unsafe { FindWindowW(&class, None).ok().filter(|h| !h.0.is_null()) }
 }
 
-/// このテストの範囲の neovim-wingui の窓すべて
+/// このテストの範囲の wingnvim の窓すべて
 pub fn my_windows() -> Vec<HWND> {
     let mut v = Vec::new();
     unsafe {
         let mut after = HWND::default();
-        while let Ok(h) = FindWindowExW(None, after, w!("neovim-wingui"), None) {
+        while let Ok(h) = FindWindowExW(None, after, w!("wingnvim"), None) {
             if h.0.is_null() {
                 break;
             }

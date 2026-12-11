@@ -614,7 +614,7 @@ fn wsl_path_parsing() {
 
 #[test]
 fn wsl_fix_can_be_turned_off() {
-    // [wsl] fix = false (neovim-wingui.ini) なら WSL の autocmd を作らない。既定 (引数なし) では作る
+    // [wsl] fix = false (wingnvim.ini) なら WSL の autocmd を作らない。既定 (引数なし) では作る
     let body = format!(
         r#"
       local src = [=====[{}]=====]

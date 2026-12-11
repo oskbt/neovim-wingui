@@ -1,10 +1,10 @@
 //! 事前起動 (タスクトレイ常駐 + 隠れた待機ウィンドウ) の E2E テスト。
-//! 実際に `neovim-wingui --tray` を起動し、待機ウィンドウが用意されること・普通の起動がそれを使って
+//! 実際に `wingnvim --tray` を起動し、待機ウィンドウが用意されること・普通の起動がそれを使って
 //! すぐ終わること・トレイの終了で待機ウィンドウも閉じることを確かめる。
 //!
 //! 画面に窓が出るので普段の `cargo test` では動かさない: `cargo test --release --test e2e_tray -- --ignored`。
 //! 待機ウィンドウの nvim は NVIMGUI_STANDBY_NVIM_ARGS で --clean --listen 付きにする (_vimrc は読まない)。
-//! テストの窓・トレイは NVIMGUI_INSTANCE で本物と分けるので、ふだんの neovim-wingui が動いていても干渉しない。
+//! テストの窓・トレイは NVIMGUI_INSTANCE で本物と分けるので、ふだんの wingnvim が動いていても干渉しない。
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
@@ -15,7 +15,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 mod common;
 
-const EXE: &str = env!("CARGO_BIN_EXE_neovim-wingui");
+const EXE: &str = env!("CARGO_BIN_EXE_wingnvim");
 
 fn tmpdir(tag: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("nvimgui-e2e-{tag}-{}", std::process::id()));
@@ -41,12 +41,12 @@ fn tray_window() -> Option<HWND> {
     common::tray_window()
 }
 
-/// neovim-wingui の窓をすべて (待機ウィンドウか, 見えているか, pid)
+/// wingnvim の窓をすべて (待機ウィンドウか, 見えているか, pid)
 fn windows() -> Vec<(HWND, bool, bool, u32)> {
     let mut v = Vec::new();
     unsafe {
         let mut after = HWND::default();
-        while let Ok(h) = FindWindowExW(None, after, w!("neovim-wingui"), None) {
+        while let Ok(h) = FindWindowExW(None, after, w!("wingnvim"), None) {
             if h.0.is_null() {
                 break;
             }
@@ -90,8 +90,8 @@ struct Tray {
     cfg: PathBuf,
 }
 
-/// テスト用の自動開始の登録名 (本物の "neovim-wingui" には触れない)
-const RUN_VALUE: &str = "neovim-wingui-e2e-test";
+/// テスト用の自動開始の登録名 (本物の "wingnvim" には触れない)
+const RUN_VALUE: &str = "wingnvim-e2e-test";
 
 impl Tray {
     fn start(dir: &Path) -> Tray {

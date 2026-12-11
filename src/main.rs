@@ -1,5 +1,5 @@
 #![windows_subsystem = "windows"]
-//! neovim-wingui: Neovim 用の最小 GUI フロントエンド (Windows)。
+//! wingnvim: Neovim 用の最小 GUI フロントエンド (Windows)。
 //! (nvim 側の識別子 g:nvimgui / nvimgui_* は互換のため旧名のまま)
 //! - nvim --embed を msgpack-rpc で ui_attach (ext_linegrid)
 //! - Direct2D/DirectWrite で描画
@@ -75,7 +75,13 @@ fn state_path() -> std::path::PathBuf {
     if let Some(p) = std::env::var_os("NVIMGUI_STATE_FILE") {
         return p.into();
     }
-    dirs::home_dir().unwrap_or_default().join(".neovim-wingui.json")
+    let home = dirs::home_dir().unwrap_or_default();
+    let p = home.join(".wingnvim.json");
+    // 1.0.7 までの名前 (neovim-wingui) の窓の位置を引き継ぐ
+    if !p.exists() {
+        let _ = std::fs::rename(home.join(".neovim-wingui.json"), &p);
+    }
+    p
 }
 
 use geom::WinInfo;
@@ -141,7 +147,7 @@ struct App {
     client: (u32, u32),
     /// 事前起動の待機ウィンドウ (まだ表示されていない)
     standby: bool,
-    /// neovim-wingui.ini
+    /// wingnvim.ini
     cfg: config::Config,
     /// その書き間違い (まだ知らせていないもの)
     cfg_warn: Vec<String>,
@@ -261,7 +267,7 @@ fn plain_file_args(args: &[String]) -> Option<Vec<String>> {
     Some(args.iter().map(|a| std::path::absolute(a).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| a.clone())).collect())
 }
 
-/// 既に動いている neovim-wingui があればファイルを渡して true を返す
+/// 既に動いている wingnvim があればファイルを渡して true を返す
 unsafe fn send_to_existing(class: PCWSTR, files: &[String]) -> bool {
     // 同じクラスのウィンドウを順に試し、受け付けた (1 を返した) ものに任せる
     let mut after = HWND::default();
@@ -329,7 +335,7 @@ unsafe fn save_file_dialog(owner: HWND) -> Option<String> {
     out
 }
 
-/// スクリーン座標の下にある、自分以外の neovim-wingui ウィンドウのタブバーを探す
+/// スクリーン座標の下にある、自分以外の wingnvim ウィンドウのタブバーを探す
 unsafe fn tabbar_window_at(me: HWND, pt: POINT) -> Option<HWND> {
     let hit = WindowFromPoint(pt);
     if hit.0.is_null() {
@@ -341,7 +347,7 @@ unsafe fn tabbar_window_at(me: HWND, pt: POINT) -> Option<HWND> {
     }
     let mut cls = [0u16; 64];
     let n = GetClassNameW(root, &mut cls) as usize;
-    if String::from_utf16_lossy(&cls[..n]) != "neovim-wingui" || !tray::same_instance(root) {
+    if String::from_utf16_lossy(&cls[..n]) != "wingnvim" || !tray::same_instance(root) {
         return None;
     }
     let packed = ((pt.x & 0xffff) as isize) | (((pt.y & 0xffff) as isize) << 16);
@@ -467,7 +473,7 @@ fn main() {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let hinst: HINSTANCE = GetModuleHandleW(None).unwrap().into();
-        let class = w!("neovim-wingui");
+        let class = w!("wingnvim");
         let raw: Vec<String> = std::env::args().skip(1).collect();
         // タスクトレイ常駐 (事前起動)
         match raw.first().map(|s| s.as_str()) {
@@ -531,7 +537,7 @@ fn main() {
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             class,
-            w!("neovim-wingui"),
+            w!("wingnvim"),
             WS_OVERLAPPEDWINDOW,
             st.x,
             st.y,
@@ -562,7 +568,7 @@ fn main() {
                 let msg = format!("nvim を起動できません: {e}\n\nnvim.exe を PATH に通すか、環境変数 NVIMGUI_NVIM にフルパスを設定してください");
                 let wmsg: Vec<u16> = msg.encode_utf16().chain(std::iter::once(0)).collect();
                 if !standby_mode {
-                    MessageBoxW(hwnd, PCWSTR(wmsg.as_ptr()), w!("neovim-wingui"), MB_ICONERROR);
+                    MessageBoxW(hwnd, PCWSTR(wmsg.as_ptr()), w!("wingnvim"), MB_ICONERROR);
                 }
                 return;
             }
@@ -689,7 +695,7 @@ fn main() {
 const SETUP_LUA: &str = r#"
 -- 関数の定義は UI がなくても行う (nvim --clean --headless でテストするため)。
 -- UI への通知 (nvimgui_wins) だけは UI が付いているときに仕掛ける
--- 引数: GUI の設定 { wsl_fix = bool } (neovim-wingui.ini)。なければ既定
+-- 引数: GUI の設定 { wsl_fix = bool } (wingnvim.ini)。なければ既定
 local nvimgui_opts = (...) or {}
 if type(nvimgui_opts) ~= 'table' then nvimgui_opts = {} end
 local ch
@@ -1220,7 +1226,7 @@ impl App {
         // 送る前にタブを閉じ、バッファのスワップを消しておく (送り先で警告が出ないように)。
         // 中身を持っていくときの一時ファイル (中身・名前・undo の履歴)
         let tmp = std::env::temp_dir()
-            .join(format!("neovim-wingui-{}-{}.txt", std::process::id(), START.get().map(|s| s.elapsed().as_millis()).unwrap_or(0)))
+            .join(format!("wingnvim-{}-{}.txt", std::process::id(), START.get().map(|s| s.elapsed().as_millis()).unwrap_or(0)))
             .to_string_lossy()
             .into_owned();
         let lua = "return nvimgui_take_tab(...)";
@@ -1241,7 +1247,7 @@ impl App {
         let undo = format!("{tmp}.undo");
         if !taken || (name.is_empty() && text.is_none()) {
             let _ = std::fs::remove_file(&undo);
-            self.echo_warn("neovim-wingui: このタブは別ウィンドウへ移せません");
+            self.echo_warn("wingnvim: このタブは別ウィンドウへ移せません");
             return;
         }
         let sent = unsafe {
@@ -1264,7 +1270,7 @@ impl App {
             }
         };
         if !sent {
-            self.echo_warn("neovim-wingui: 送り先のウィンドウが受け付けませんでした");
+            self.echo_warn("wingnvim: 送り先のウィンドウが受け付けませんでした");
             // 先に閉じてしまったので開き直す (読み取り専用で残した表示も元に戻る)
             match &text {
                 Some(t) => self.receive_text(t, !last, &name, &undo),
@@ -1536,7 +1542,7 @@ impl App {
                 Some(s) => s,
                 None => {
                     let names: Vec<&str> = specs.iter().map(|s| s.name.as_str()).collect();
-                    let msg = format!("neovim-wingui: フォントが見つかりません: {} (現在の {} を維持)", names.join(", "), self.renderer.font.name);
+                    let msg = format!("wingnvim: フォントが見つかりません: {} (現在の {} を維持)", names.join(", "), self.renderer.font.name);
                     self.rpc.notify(
                         "nvim_echo",
                         vec![
@@ -2438,7 +2444,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     let shown = if name.is_empty() { "[無題]".to_string() } else { name.clone() };
                     let text = format!("{shown}\n\nへの変更を保存しますか？");
                     let wtext: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
-                    let r = MessageBoxW(hwnd, PCWSTR(wtext.as_ptr()), w!("neovim-wingui"), MB_YESNOCANCEL | MB_ICONQUESTION);
+                    let r = MessageBoxW(hwnd, PCWSTR(wtext.as_ptr()), w!("wingnvim"), MB_YESNOCANCEL | MB_ICONQUESTION);
                     let (yes, path) = if r == IDYES {
                         if name.is_empty() {
                             match save_file_dialog(hwnd) {
@@ -2457,15 +2463,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 }
                 Some(Dialog::Error(msg)) => {
                     let wtext: Vec<u16> = msg.encode_utf16().chain(std::iter::once(0)).collect();
-                    MessageBoxW(hwnd, PCWSTR(wtext.as_ptr()), w!("neovim-wingui"), MB_ICONERROR);
+                    MessageBoxW(hwnd, PCWSTR(wtext.as_ptr()), w!("wingnvim"), MB_ICONERROR);
                 }
                 Some(Dialog::Warn(msg)) => {
                     let wtext: Vec<u16> = msg.encode_utf16().chain(std::iter::once(0)).collect();
-                    MessageBoxW(hwnd, PCWSTR(wtext.as_ptr()), w!("neovim-wingui"), MB_ICONWARNING);
+                    MessageBoxW(hwnd, PCWSTR(wtext.as_ptr()), w!("wingnvim"), MB_ICONWARNING);
                 }
                 Some(Dialog::Fatal(msg)) => {
                     let wtext: Vec<u16> = msg.encode_utf16().chain(std::iter::once(0)).collect();
-                    MessageBoxW(hwnd, PCWSTR(wtext.as_ptr()), w!("neovim-wingui"), MB_ICONERROR);
+                    MessageBoxW(hwnd, PCWSTR(wtext.as_ptr()), w!("wingnvim"), MB_ICONERROR);
                     PostQuitMessage(0);
                 }
                 None => {}

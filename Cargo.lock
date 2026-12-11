@@ -96,19 +96,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
-name = "neovim-wingui"
-version = "1.0.7"
-dependencies = [
- "dirs",
- "rmp",
- "rmpv",
- "serde",
- "serde_json",
- "windows",
- "winresource",
-]
-
-[[package]]
 name = "num-traits"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -514,6 +501,19 @@ name = "windows_x86_64_msvc"
 version = "0.52.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
+
+[[package]]
+name = "wingnvim"
+version = "1.0.7"
+dependencies = [
+ "dirs",
+ "rmp",
+ "rmpv",
+ "serde",
+ "serde_json",
+ "windows",
+ "winresource",
+]
 
 [[package]]
 name = "winnow"

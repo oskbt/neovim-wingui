@@ -47,7 +47,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: dist
-          path: dist/neovim-wingui-*
+          path: dist/wingnvim-*
       - name: 下書きのリリースに添付する
         if: github.event_name == 'push'
         shell: pwsh
@@ -56,12 +56,12 @@ jobs:
         run: |
           $tag = $env:GITHUB_REF_NAME
           $v = $tag.Substring(1)
-          $files = @("dist/neovim-wingui-$v-setup.exe", "dist/neovim-wingui-$v-windows-x64.zip")
+          $files = @("dist/wingnvim-$v-setup.exe", "dist/wingnvim-$v-windows-x64.zip")
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) {
             # 既にある (作り直し) なら差し替える
             gh release upload $tag @files --clobber
           } else {
-            gh release create $tag @files --draft --title "neovim-wingui $v" --generate-notes
+            gh release create $tag @files --draft --title "wingnvim $v" --generate-notes
           }
           if ($LASTEXITCODE -ne 0) { throw 'リリースへの添付に失敗しました' }

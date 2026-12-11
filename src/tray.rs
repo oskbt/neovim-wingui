@@ -1,4 +1,4 @@
-//! `neovim-wingui --tray`: タスクトレイに常駐し、待機ウィンドウ (`--standby`) を 1 つ用意し続ける。
+//! `wingnvim --tray`: タスクトレイに常駐し、待機ウィンドウ (`--standby`) を 1 つ用意し続ける。
 //! 仕組みは standby.rs の説明を参照。
 
 use crate::{config, standby};
@@ -37,8 +37,8 @@ const INSTANCE_PROP: PCWSTR = w!("nvimgui_instance");
 /// トレイの窓のクラス名 (範囲ごとに別)
 pub fn tray_class() -> windows::core::HSTRING {
     match instance_tag() {
-        Some(t) => format!("neovim-wingui-tray-{t}").into(),
-        None => "neovim-wingui-tray".into(),
+        Some(t) => format!("wingnvim-tray-{t}").into(),
+        None => "wingnvim-tray".into(),
     }
 }
 /// 待機ウィンドウから: 表示されたので次を用意してほしい
@@ -57,7 +57,7 @@ pub const STANDBY_PROP: PCWSTR = w!("nvimgui_standby");
 const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 /// 自動開始の登録名 (タスクスケジューラのタスク名・旧 Run の値の名前)。テストでは NVIMGUI_RUN_VALUE で別の名前にして本物に触れない
 fn run_value() -> String {
-    std::env::var("NVIMGUI_RUN_VALUE").unwrap_or_else(|_| "neovim-wingui".into())
+    std::env::var("NVIMGUI_RUN_VALUE").unwrap_or_else(|_| "wingnvim".into())
 }
 
 struct Tray {
@@ -78,11 +78,11 @@ thread_local! {
     static TRAY: RefCell<Option<Tray>> = const { RefCell::new(None) };
 }
 
-/// 待機ウィンドウ (neovim-wingui クラスで目印付き) を探す
+/// 待機ウィンドウ (wingnvim クラスで目印付き) を探す
 pub unsafe fn find_standby() -> Option<HWND> {
     let mut after = HWND::default();
     loop {
-        let h = FindWindowExW(None, after, w!("neovim-wingui"), None).ok()?;
+        let h = FindWindowExW(None, after, w!("wingnvim"), None).ok()?;
         if h.0.is_null() {
             return None;
         }
@@ -190,10 +190,20 @@ pub fn open_config() {
 
 /// 自動開始の登録を設定 (want) に合わせる。旧方式 (Run キー) の登録が残っていれば消す
 pub fn sync_autostart(want: bool) {
-    let (task, run) = (task_exists(), run_key_exists());
+    // 1.0.7 までの名前 (neovim-wingui) で登録したタスク・Run の値は旧 exe を指すので消し、新しい名前で登録し直す
+    let legacy = std::env::var_os("NVIMGUI_RUN_VALUE").is_none() && remove_legacy_autostart();
+    let (task, run) = (task_exists() && !legacy, run_key_exists());
     if want != task || run {
         set_autostart(want);
     }
+}
+
+/// 旧名の自動開始の登録を消す。あったら true
+fn remove_legacy_autostart() -> bool {
+    const OLD: &str = "neovim-wingui";
+    let task = std::process::Command::new("schtasks").args(["/delete", "/tn", OLD, "/f"]).creation_flags_no_window().output();
+    let run = std::process::Command::new("reg").args(["delete", RUN_KEY, "/v", OLD, "/f"]).creation_flags_no_window().output();
+    [task, run].into_iter().any(|o| o.map(|o| o.status.success()).unwrap_or(false))
 }
 
 fn task_exists() -> bool {
@@ -233,7 +243,7 @@ pub fn set_autostart(on: bool) {
     }
     let xml = standby::logon_task_xml(&user_id(), &exe().to_string_lossy());
     // schtasks /xml は UTF-16 (BOM 付き) のファイルを読む
-    let path = std::env::temp_dir().join(format!("neovim-wingui-task-{}.xml", std::process::id()));
+    let path = std::env::temp_dir().join(format!("wingnvim-task-{}.xml", std::process::id()));
     let bytes: Vec<u8> = std::iter::once(0xfeffu16).chain(xml.encode_utf16()).flat_map(|c| c.to_le_bytes()).collect();
     if std::fs::write(&path, bytes).is_ok() {
         let _ = std::process::Command::new("schtasks")
@@ -272,9 +282,9 @@ unsafe fn icon_data(hwnd: HWND) -> NOTIFYICONDATAW {
     nid
 }
 
-/// 名前とバージョン ("neovim-wingui 1.0.4")。トレイのツールチップとメニューに出す
+/// 名前とバージョン ("wingnvim 1.0.4")。トレイのツールチップとメニューに出す
 fn app_title() -> String {
-    format!("neovim-wingui {}", env!("CARGO_PKG_VERSION"))
+    format!("wingnvim {}", env!("CARGO_PKG_VERSION"))
 }
 
 /// トレイの右クリックメニューを作る (呼んだ側が DestroyMenu する)
@@ -394,17 +404,17 @@ pub unsafe fn exit_running() {
     }
     let t = std::time::Instant::now();
     while t.elapsed().as_secs() < 10 {
-        if tray_window().is_none() && !any_hidden_wingui() {
+        if tray_window().is_none() && !any_hidden_window() {
             return;
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
 }
 
-/// 隠れている neovim-wingui の窓 (閉じかけの待機ウィンドウ) があるか
-unsafe fn any_hidden_wingui() -> bool {
+/// 隠れている wingnvim の窓 (閉じかけの待機ウィンドウ) があるか
+unsafe fn any_hidden_window() -> bool {
     let mut after = HWND::default();
-    while let Ok(h) = FindWindowExW(None, after, w!("neovim-wingui"), None) {
+    while let Ok(h) = FindWindowExW(None, after, w!("wingnvim"), None) {
         if h.0.is_null() {
             return false;
         }
@@ -446,7 +456,7 @@ pub unsafe fn run() {
         return;
     }
     TRAY.with(|t| *t.borrow_mut() = Some(Tray { spawned: None, failures: 0, taskbar_created, cfg_mtime: cfg_mtime(), last_stale: None, hold_until: None }));
-    let Ok(hwnd) = CreateWindowExW(Default::default(), &class, w!("neovim-wingui tray"), WINDOW_STYLE::default(), 0, 0, 0, 0, None, None, hinst, None) else {
+    let Ok(hwnd) = CreateWindowExW(Default::default(), &class, w!("wingnvim tray"), WINDOW_STYLE::default(), 0, 0, 0, 0, None, None, hinst, None) else {
         return;
     };
     let nid = icon_data(hwnd);
@@ -478,7 +488,7 @@ mod tests {
                 items.push((String::from_utf16_lossy(&buf[..n.max(0) as usize]), state & MF_GRAYED.0 != 0));
             }
             let _ = DestroyMenu(menu);
-            let version = format!("neovim-wingui {}", env!("CARGO_PKG_VERSION"));
+            let version = format!("wingnvim {}", env!("CARGO_PKG_VERSION"));
             assert_eq!(items[0], (version, true));
             let names: Vec<&str> = items.iter().map(|(s, _)| s.as_str()).collect();
             assert_eq!(names, [names[0], "", "新しいウィンドウ(&N)", "設定ファイルを開く(&S)", "", "終了(&X)"]);

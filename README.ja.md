@@ -1,6 +1,8 @@
-# neovim-wingui
+# wingnvim
 
 Windows 用の Neovim GUI フロントエンド。Rust + Win32 + Direct2D で書いた、一枚岩の小さな exe です。
+
+旧名は **neovim-wingui** です。アップデートすると、設定ファイル・窓の位置・トレイ待機の自動開始はそのまま引き継がれます。
 
 ## なぜ作ったか
 
@@ -29,19 +31,19 @@ Mac ユーザー向けには多くの Neovim GUI アプリがある一方で、W
 - F13〜F24、テンキー、英数・無変換・変換などの名前のないキーも nvim に届く (下記)
 - **キー入力は gvim と同じ考え方**: Ctrl+記号はキーボード配列が出す文字に従う (日本語配列の Ctrl+6 は `<C-6>`、Ctrl+Shift+6 は `<C-^>`)。US キーボードを日本語配列の設定のまま使うときは、設定ファイルで US 配列として読める
 - **WSL のファイル** (`\\wsl.localhost\...`): 保存で実行権限を落とさない・新しいファイルは LF・シンボリックリンクをたどって開く
-- **設定ファイル** `neovim-wingui.ini`: フォント・行間・起動時の大きさ・トレイ待機などを nvim より先に決められる (下記)
+- **設定ファイル** `wingnvim.ini`: フォント・行間・起動時の大きさ・トレイ待機などを nvim より先に決められる (下記)
 
 ext_linegrid と ext_tabline だけを使うので、nvim 側の表示は端末とほぼ同じです。プラグインの相性問題がほとんど起きません。
 
 ## インストール
 
-[Releases](https://github.com/oskbt/neovim-wingui/releases) から。
+[Releases](https://github.com/oskbt/wingnvim/releases) から。
 
-- `neovim-wingui-<version>-setup.exe`: インストーラー。スタートメニューとアンインストーラー付き。「プログラムから開く」に登録される
-- `neovim-wingui-<version>-windows-x64.zip`: exe だけ。好きな場所に置いて使う
+- `wingnvim-<version>-setup.exe`: インストーラー。スタートメニューとアンインストーラー付き。「プログラムから開く」に登録される
+- `wingnvim-<version>-windows-x64.zip`: exe だけ。好きな場所に置いて使う
 
 インストーラーと exe はコード署名をしていないので、ダウンロードして実行すると Microsoft Defender SmartScreen が「Windows によって PC が保護されました」と表示して止めることがあります。その画面の「詳細情報」を押すと出る「実行」で起動できます。
-zip の exe は、展開する前に zip を右クリック →「プロパティ」→「許可する」にチェックを入れておくと警告が出ません (PowerShell なら `Unblock-File .\neovim-wingui-<version>-windows-x64.zip`)。
+zip の exe は、展開する前に zip を右クリック →「プロパティ」→「許可する」にチェックを入れておくと警告が出ません (PowerShell なら `Unblock-File .\wingnvim-<version>-windows-x64.zip`)。
 
 Neovim 0.10 以降が必要です。`nvim.exe` は PATH、または環境変数 `NVIMGUI_NVIM` のフルパス、または `C:\Program Files\Neovim\bin\nvim.exe` の順に探します。
 
@@ -50,7 +52,7 @@ Neovim 0.10 以降が必要です。`nvim.exe` は PATH、または環境変数 
 ## 使い方
 
 ```
-neovim-wingui.exe [nvim の引数...] [ファイル...]
+wingnvim.exe [nvim の引数...] [ファイル...]
 ```
 
 | オプション | 意味 |
@@ -62,14 +64,14 @@ neovim-wingui.exe [nvim の引数...] [ファイル...]
 nvim 側では `g:nvimgui` が 1 になっているので、GUI のときだけの設定を書けます。
 例: `if exists('g:nvimgui') | let g:scrollview_disabled = 1 | endif` (nvim-scrollview はこちらのバーと重複するので切る)。
 
-## 設定ファイル (neovim-wingui.ini)
+## 設定ファイル (wingnvim.ini)
 
 GUI 自身の設定で、nvim より先に読むので起動時から効きます。既定値を書いたものが同梱されています。
 
-- zip 版: exe と同じフォルダの `neovim-wingui.ini`
-- インストーラー版: `%USERPROFILE%\neovim-wingui.ini` (例: `C:\Users\you\neovim-wingui.ini`)。既にあれば上書きせず、アンインストールでも消しません
+- zip 版: exe と同じフォルダの `wingnvim.ini`
+- インストーラー版: `%USERPROFILE%\wingnvim.ini` (例: `C:\Users\you\wingnvim.ini`)。既にあれば上書きせず、アンインストールでも消しません
 
-スタートメニューの「neovim-wingui の設定」、トレイアイコンの右クリック →「設定ファイルを開く」、または `neovim-wingui.exe --config` でメモ帳で開きます (なければ既定値で作ります)。書いていない項目は既定値です。
+スタートメニューの「wingnvim の設定」、トレイアイコンの右クリック →「設定ファイルを開く」、または `wingnvim.exe --config` でメモ帳で開きます (なければ既定値で作ります)。書いていない項目は既定値です。
 
 ```ini
 [font]
@@ -106,17 +108,17 @@ fix = true             ; WSL のファイルの補正 (既定 true)
 プラグインが多いと nvim の起動に何秒もかかります。インストーラーの「タスクトレイに待機して起動を速くする」を選ぶか (既定で選択)、`[tray] enabled = true` にすると、タスクトレイに常駐して、nvim を起動済みの隠れたウィンドウを 1 つ用意しておきます。
 普通に起動すると (ファイルのダブルクリックなども)、その待機ウィンドウにカレントディレクトリとファイルを渡して表示し、すぐ次の待機ウィンドウを用意します。
 
-- `neovim-wingui.exe --tray` で手動でも始められます。トレイアイコンのダブルクリックで新しいウィンドウ
+- `wingnvim.exe --tray` で手動でも始められます。トレイアイコンのダブルクリックで新しいウィンドウ
 - `-d` などの nvim のオプション付きの起動は、起動時にしか効かないので待機ウィンドウを使わず普通に起動します
 - 待機ウィンドウの nvim はホームディレクトリで起動します (表示するときに起動側のディレクトリへ `:cd` します)
 - 設定ファイルを書き換えると、トレイが待機ウィンドウを新しい設定で作り直します。`enabled = false` にするとトレイは終わります
 - nvim の設定 (`init.vim`・`_vimrc` など、待機ウィンドウの nvim が読み込んだスクリプトと、それと同じフォルダの `.vim` / `.lua`) を書き換えたときも、待機ウィンドウを作り直します。1 分以内に続けて起きたときは、次を作るのを 1 分待ちます
-- `autostart = true` の自動開始は、タスクスケジューラの「ログオン時」のタスク (名前 `neovim-wingui`) で登録します。スタートアップ (Run キー) と違ってサインイン直後に始まります
+- `autostart = true` の自動開始は、タスクスケジューラの「ログオン時」のタスク (名前 `wingnvim`) で登録します。スタートアップ (Run キー) と違ってサインイン直後に始まります
 - 待機ウィンドウが間に合わずに普通に起動したときは、nvim の読み込みが終わるまで窓の中央に「起動しています」と表示します
 
 ### 注意: 管理者権限
 
-管理者として起動したウィンドウには、PowerToys Keyboard Manager などの通常権限のツールが作るキーは届きません (Windows の UIPI)。F13 などを PowerToys で作っている場合は、neovim-wingui を通常権限で起動するか、PowerToys を管理者として実行してください。
+管理者として起動したウィンドウには、PowerToys Keyboard Manager などの通常権限のツールが作るキーは届きません (Windows の UIPI)。F13 などを PowerToys で作っている場合は、wingnvim を通常権限で起動するか、PowerToys を管理者として実行してください。
 
 ## 名前のないキーの割り当て
 
@@ -142,10 +144,10 @@ Rust (stable) と Windows SDK があれば `cargo build --release` だけです�
 
 ```powershell
 cargo build --release
-.\target\release\neovim-wingui.exe
+.\target\release\wingnvim.exe
 ```
 
-インストーラーは [Inno Setup](https://jrsoftware.org/isinfo.php) で `installer\neovim-wingui.iss` をコンパイルします。`installer\build-release.ps1` で exe・インストーラー・zip をまとめて `dist\` に作れます。バージョンは `Cargo.toml` の version だけで決まります。
+インストーラーは [Inno Setup](https://jrsoftware.org/isinfo.php) で `installer\wingnvim.iss` をコンパイルします。`installer\build-release.ps1` で exe・インストーラー・zip をまとめて `dist\` に作れます。バージョンは `Cargo.toml` の version だけで決まります。
 
 リリースは GitHub Actions で作ります: `Cargo.toml` の version を上げて push し、タグ `v<version>` を push すると、ビルド・テストしてインストーラーと zip を下書きのリリースに添付します。リリースノートを書いてから Releases の画面で公開します。
 

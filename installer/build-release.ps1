@@ -9,7 +9,7 @@ Set-Location $root
 
 cargo build --release
 if ($LASTEXITCODE -ne 0) { throw 'cargo build に失敗しました' }
-$exe = Join-Path $root 'target\release\neovim-wingui.exe'
+$exe = Join-Path $root 'target\release\wingnvim.exe'
 $version = (Get-Item $exe).VersionInfo.ProductVersion
 if (-not $version) { throw "$exe からバージョンを読めません" }
 
@@ -26,17 +26,17 @@ if (-not $iscc) { throw 'Inno Setup 6 (ISCC.exe) が見つかりません' }
 
 $dist = Join-Path $root 'dist'
 New-Item -ItemType Directory -Force $dist | Out-Null
-& $iscc /Q "/O$dist" (Join-Path $root 'installer\neovim-wingui.iss')
+& $iscc /Q "/O$dist" (Join-Path $root 'installer\wingnvim.iss')
 if ($LASTEXITCODE -ne 0) { throw 'インストーラーのビルドに失敗しました' }
 
 # zip: exe と既定値の設定ファイル、README、LICENSE
-$stage = Join-Path ([IO.Path]::GetTempPath()) "neovim-wingui-zip-$PID"
+$stage = Join-Path ([IO.Path]::GetTempPath()) "wingnvim-zip-$PID"
 Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory $stage | Out-Null
-Copy-Item $exe, 'assets\neovim-wingui.ini', 'README.md', 'README.ja.md', 'LICENSE' $stage
-$zip = Join-Path $dist "neovim-wingui-$version-windows-x64.zip"
+Copy-Item $exe, 'assets\wingnvim.ini', 'README.md', 'README.ja.md', 'LICENSE' $stage
+$zip = Join-Path $dist "wingnvim-$version-windows-x64.zip"
 Compress-Archive -Path "$stage\*" -DestinationPath $zip -Force
 Remove-Item $stage -Recurse -Force
 
 Write-Output "version=$version"
-Get-Item (Join-Path $dist "neovim-wingui-$version-*") | ForEach-Object { Write-Output $_.FullName }
+Get-Item (Join-Path $dist "wingnvim-$version-*") | ForEach-Object { Write-Output $_.FullName }

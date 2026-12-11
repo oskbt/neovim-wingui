@@ -1,4 +1,4 @@
-//! 実際の neovim-wingui の窓を 2 つ起動して、タブのドラッグ (並べ替え・別ウィンドウへ移す・外に落として
+//! 実際の wingnvim の窓を 2 つ起動して、タブのドラッグ (並べ替え・別ウィンドウへ移す・外に落として
 //! 新しいウィンドウ) を確かめる E2E テスト。マウス操作は窓へのメッセージ (WM_LBUTTONDOWN など) で送り、
 //! 結果は各窓の nvim に --listen のパイプでつないで調べる。
 //!
@@ -15,7 +15,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 mod common;
 
-const EXE: &str = env!("CARGO_BIN_EXE_neovim-wingui");
+const EXE: &str = env!("CARGO_BIN_EXE_wingnvim");
 
 struct Gui {
     child: Child,
@@ -30,12 +30,12 @@ fn tmpdir(tag: &str) -> PathBuf {
     d
 }
 
-/// pid のプロセスが持つ neovim-wingui の窓
+/// pid のプロセスが持つ wingnvim の窓
 fn find_window(pid: u32) -> Option<HWND> {
     unsafe {
         let mut after = HWND::default();
         loop {
-            let h = FindWindowExW(None, after, w!("neovim-wingui"), None).ok()?;
+            let h = FindWindowExW(None, after, w!("wingnvim"), None).ok()?;
             if h.0.is_null() {
                 return None;
             }
@@ -49,8 +49,8 @@ fn find_window(pid: u32) -> Option<HWND> {
     }
 }
 
-/// neovim-wingui の窓をすべて
-/// neovim-wingui の窓すべて (このテストが起動したものだけ)
+/// wingnvim の窓をすべて
+/// wingnvim の窓すべて (このテストが起動したものだけ)
 fn all_windows() -> Vec<HWND> {
     common::my_windows()
 }
@@ -76,14 +76,14 @@ impl Gui {
         let spawn_pipe = format!("{pipe}-spawn");
         let state = dir.join(format!("state-{tag}.json"));
         std::fs::write(&state, format!(r#"{{"x":{x},"y":{y},"w":1000,"h":500,"maximized":false}}"#)).unwrap();
-        // 設定ファイルは空 (既定値)。ユーザーの neovim-wingui.ini を読まない
+        // 設定ファイルは空 (既定値)。ユーザーの wingnvim.ini を読まない
         let cfg = dir.join(format!("config-{tag}.ini"));
         std::fs::write(&cfg, "").unwrap();
         let child = Command::new(EXE)
             .env("NVIMGUI_INSTANCE", common::instance())
             .env("NVIMGUI_STATE_FILE", &state)
             .env("NVIMGUI_CONFIG", &cfg)
-            .env("NVIMGUI_RUN_VALUE", "neovim-wingui-e2e-test")
+            .env("NVIMGUI_RUN_VALUE", "wingnvim-e2e-test")
             .env("NVIMGUI_SPAWN_NVIM_ARGS", format!("--clean --listen {spawn_pipe}"))
             .current_dir(dir)
             .arg("--new-window")
@@ -246,7 +246,7 @@ fn e2e_move_modified_tab_carries_changes() {
         .unwrap()
         .filter_map(|e| e.ok())
         .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| n.starts_with(&format!("neovim-wingui-{}-", a.child.id())))
+        .filter(|n| n.starts_with(&format!("wingnvim-{}-", a.child.id())))
         .collect();
     assert!(left.is_empty(), "{left:?}");
     b.expr("execute('silent! %bwipeout!')");
@@ -343,7 +343,7 @@ fn e2e_drop_outside_opens_new_window() {
     let a = Gui::launch(&dir, "outA", 100, 150, &["-p", "p.txt", "q.txt"]);
     wait_until("A のタブ 2 枚", 10, || (a.tab_names().len() == 2).then_some(()));
     let before = all_windows();
-    // 窓の下の外 (どの neovim-wingui の窓でもない所) に落とす
+    // 窓の下の外 (どの wingnvim の窓でもない所) に落とす
     let (x, y) = tab_point(1);
     a.post(WM_LBUTTONDOWN, x, y);
     a.post(WM_MOUSEMOVE, x + 20, y + 20);

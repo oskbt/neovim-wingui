@@ -1,16 +1,16 @@
-﻿; neovim-wingui のインストーラー (Inno Setup 6)
+﻿; wingnvim のインストーラー (Inno Setup 6)
 ; ビルド: installer\build-release.ps1 (exe・インストーラー・zip を dist\ に作る)。
-; これだけなら ISCC.exe installer\neovim-wingui.iss (リポジトリのルートで、先に cargo build --release)
+; これだけなら ISCC.exe installer\wingnvim.iss (リポジトリのルートで、先に cargo build --release)
 
-#define MyAppName "neovim-wingui"
+#define MyAppName "wingnvim"
 ; バージョンは exe (Cargo.toml の version を build.rs が埋め込む) から読む。Cargo.toml だけ書き換えればよい
-#define MyAppVersion GetStringFileInfo(AddBackslash(SourcePath) + "..\target\release\neovim-wingui.exe", "ProductVersion")
+#define MyAppVersion GetStringFileInfo(AddBackslash(SourcePath) + "..\target\release\wingnvim.exe", "ProductVersion")
 #if MyAppVersion == ""
-  #error target\release\neovim-wingui.exe からバージョンを読めません (先に cargo build --release)
+  #error target\release\wingnvim.exe からバージョンを読めません (先に cargo build --release)
 #endif
 #define MyAppPublisher "oskbt"
-#define MyAppURL "https://github.com/oskbt/neovim-wingui"
-#define MyAppExeName "neovim-wingui.exe"
+#define MyAppURL "https://github.com/oskbt/wingnvim"
+#define MyAppExeName "wingnvim.exe"
 
 [Setup]
 AppId={{7D2B9C1E-5C0A-4B7F-9E52-2A4F6E3C1B10}
@@ -24,6 +24,9 @@ AppUpdatesURL={#MyAppURL}
 DefaultDirName={autopf}\{#MyAppName}
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
+; 1.0.7 までの名前 (neovim-wingui) の場所を引き継がず、新しい名前のフォルダ・グループに入れる (旧いほうは [InstallDelete] で消す)
+UsePreviousAppDir=no
+UsePreviousGroup=no
 LicenseFile=..\LICENSE
 OutputDir=..\dist
 OutputBaseFilename={#MyAppName}-{#MyAppVersion}-setup
@@ -45,21 +48,21 @@ Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"
 
 [CustomMessages]
 english.TaskGroupOther=Other:
-english.TaskAddToPath=Add to PATH (run neovim-wingui from the command line)
+english.TaskAddToPath=Add to PATH (run wingnvim from the command line)
 english.TaskOpenWith=Register in "Open with"
-english.TaskContextMenu=Add "Edit with neovim-wingui" to the file context menu
-english.MenuEditWith=Edit with neovim-wingui
-english.MenuOpenHere=Open neovim-wingui here
+english.TaskContextMenu=Add "Edit with wingnvim" to the file context menu
+english.MenuEditWith=Edit with wingnvim
+english.MenuOpenHere=Open wingnvim here
 english.TaskTray=Stay in the notification area so windows open instantly (also starts when you sign in)
-english.SettingsShortcut=neovim-wingui settings
+english.SettingsShortcut=wingnvim settings
 japanese.TaskGroupOther=その他:
-japanese.TaskAddToPath=PATH に追加する (コマンドラインから neovim-wingui で起動できる)
+japanese.TaskAddToPath=PATH に追加する (コマンドラインから wingnvim で起動できる)
 japanese.TaskOpenWith=「プログラムから開く」に登録する
-japanese.TaskContextMenu=ファイルの右クリックメニューに「neovim-wingui で編集」を追加する
-japanese.MenuEditWith=neovim-wingui で編集
-japanese.MenuOpenHere=ここで neovim-wingui を開く
+japanese.TaskContextMenu=ファイルの右クリックメニューに「wingnvim で編集」を追加する
+japanese.MenuEditWith=wingnvim で編集
+japanese.MenuOpenHere=ここで wingnvim を開く
 japanese.TaskTray=タスクトレイに待機して起動を速くする (Windows のサインイン時にも開始)
-japanese.SettingsShortcut=neovim-wingui の設定
+japanese.SettingsShortcut=wingnvim の設定
 
 [Tasks]
 Name: "tray"; Description: "{cm:TaskTray}"
@@ -74,12 +77,18 @@ Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 ; 既定値の設定ファイル。Program Files はユーザーが書き換えられないので %USERPROFILE% に置く。
 ; 既にあれば上書きしない・アンインストールでも消さない (ユーザーの設定)
-Source: "..\assets\neovim-wingui.ini"; DestDir: "{%USERPROFILE}"; Flags: onlyifdoesntexist uninsneveruninstall
+Source: "..\assets\wingnvim.ini"; DestDir: "{%USERPROFILE}"; Flags: onlyifdoesntexist uninsneveruninstall
+
+[InstallDelete]
+; 1.0.7 までの名前 (neovim-wingui) で入れたもの
+Type: filesandordirs; Name: "{autopf}\neovim-wingui"
+Type: filesandordirs; Name: "{autoprograms}\neovim-wingui"
+Type: files; Name: "{autodesktop}\neovim-wingui.lnk"
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
 Name: "{group}\{cm:UninstallProgram,{#MyAppName}}"; Filename: "{uninstallexe}"
-; 設定ファイル (neovim-wingui.ini) を開く (なければひな形を作る)
+; 設定ファイル (wingnvim.ini) を開く (なければひな形を作る)
 Name: "{group}\{cm:SettingsShortcut}"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--config"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 
@@ -89,17 +98,21 @@ Root: HKA; Subkey: "Software\Classes\Applications\{#MyAppExeName}"; ValueType: s
 Root: HKA; Subkey: "Software\Classes\Applications\{#MyAppExeName}\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Tasks: openwith
 Root: HKA; Subkey: "Software\Classes\Applications\{#MyAppExeName}\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#MyAppExeName},0"; Tasks: openwith
 ; すべてのファイルの右クリックメニュー (Windows 11 では「その他のオプションを確認」の中にも出る)
-Root: HKA; Subkey: "Software\Classes\*\shell\neovim-wingui"; ValueType: string; ValueName: ""; ValueData: "{cm:MenuEditWith}"; Flags: uninsdeletekey; Tasks: contextmenu
-Root: HKA; Subkey: "Software\Classes\*\shell\neovim-wingui"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\{#MyAppExeName}"",0"; Tasks: contextmenu
-Root: HKA; Subkey: "Software\Classes\*\shell\neovim-wingui\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Tasks: contextmenu
+Root: HKA; Subkey: "Software\Classes\*\shell\wingnvim"; ValueType: string; ValueName: ""; ValueData: "{cm:MenuEditWith}"; Flags: uninsdeletekey; Tasks: contextmenu
+Root: HKA; Subkey: "Software\Classes\*\shell\wingnvim"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\{#MyAppExeName}"",0"; Tasks: contextmenu
+Root: HKA; Subkey: "Software\Classes\*\shell\wingnvim\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Tasks: contextmenu
 ; フォルダの右クリック (そのフォルダをカレントにして開く)
-Root: HKA; Subkey: "Software\Classes\Directory\Background\shell\neovim-wingui"; ValueType: string; ValueName: ""; ValueData: "{cm:MenuOpenHere}"; Flags: uninsdeletekey; Tasks: contextmenu
-Root: HKA; Subkey: "Software\Classes\Directory\Background\shell\neovim-wingui"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\{#MyAppExeName}"",0"; Tasks: contextmenu
-Root: HKA; Subkey: "Software\Classes\Directory\Background\shell\neovim-wingui\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" --new-window"; Tasks: contextmenu
+Root: HKA; Subkey: "Software\Classes\Directory\Background\shell\wingnvim"; ValueType: string; ValueName: ""; ValueData: "{cm:MenuOpenHere}"; Flags: uninsdeletekey; Tasks: contextmenu
+Root: HKA; Subkey: "Software\Classes\Directory\Background\shell\wingnvim"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\{#MyAppExeName}"",0"; Tasks: contextmenu
+Root: HKA; Subkey: "Software\Classes\Directory\Background\shell\wingnvim\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" --new-window"; Tasks: contextmenu
+; 1.0.7 までの名前 (neovim-wingui) の登録を消す
+Root: HKA; Subkey: "Software\Classes\Applications\neovim-wingui.exe"; ValueType: none; Flags: deletekey
+Root: HKA; Subkey: "Software\Classes\*\shell\neovim-wingui"; ValueType: none; Flags: deletekey
+Root: HKA; Subkey: "Software\Classes\Directory\Background\shell\neovim-wingui"; ValueType: none; Flags: deletekey
 ; ユーザー PATH に追加 (重複しないよう Code で確認)
 Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; ValueData: "{olddata};{app}"; Tasks: addtopath; Check: NeedsAddPath(ExpandConstant('{app}'))
 ; タスクトレイ待機の自動開始の旧方式 (1.0.1 まで、Run キー) の登録をアンインストールで消す
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "neovim-wingui"; Flags: uninsdeletevalue dontcreatekey
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "wingnvim"; Flags: uninsdeletevalue dontcreatekey
 
 [Run]
 ; タスクトレイ待機: 設定ファイルで有効にしてすぐ始める (インストールした本人の設定に書く)
@@ -107,27 +120,74 @@ Filename: "{app}\{#MyAppExeName}"; Parameters: "--enable-tray"; Tasks: tray; Fla
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
-; タスクトレイ待機の自動開始 (neovim-wingui.ini の [tray] autostart で本体がタスクスケジューラに登録する) を消す
-Filename: "{sys}\schtasks.exe"; Parameters: "/delete /tn neovim-wingui /f"; Flags: runhidden; RunOnceId: "DelAutostartTask"
+; タスクトレイ待機の自動開始 (wingnvim.ini の [tray] autostart で本体がタスクスケジューラに登録する) を消す
+Filename: "{sys}\schtasks.exe"; Parameters: "/delete /tn wingnvim /f"; Flags: runhidden; RunOnceId: "DelAutostartTask"
+Filename: "{sys}\schtasks.exe"; Parameters: "/delete /tn neovim-wingui /f"; Flags: runhidden; RunOnceId: "DelOldAutostartTask"
 
 [Code]
 // 動いているタスクトレイ待機を終わらせる (exe が使用中だと置き換え・削除できない)。
 // トレイのメニューの「終了」(WM_COMMAND 3) を送る: 待機ウィンドウも閉じる。古い版の exe を呼ばずに済むよう窓に直接送る
-procedure ExitTray();
+// 窓のクラス名 Cls のトレイを終わらせる。動いていたら True
+function ExitTrayClass(Cls: String): Boolean;
 var
   I: Integer;
 begin
-  if FindWindowByClassName('neovim-wingui-tray') = 0 then
+  Result := FindWindowByClassName(Cls) <> 0;
+  if not Result then
     exit;
-  PostMessage(FindWindowByClassName('neovim-wingui-tray'), $0111, 3, 0);
+  PostMessage(FindWindowByClassName(Cls), $0111, 3, 0);
   I := 0;
-  while (FindWindowByClassName('neovim-wingui-tray') <> 0) and (I < 100) do
+  while (FindWindowByClassName(Cls) <> 0) and (I < 100) do
   begin
     Sleep(100);
     I := I + 1;
   end;
+end;
+
+procedure ExitTray();
+var
+  Running: Boolean;
+begin
+  Running := ExitTrayClass('wingnvim-tray');
+  // 1.0.7 までの名前 (neovim-wingui) のトレイ
+  if ExitTrayClass('neovim-wingui-tray') then
+    Running := True;
   // 待機ウィンドウの nvim が終わるのを待つ
-  Sleep(1500);
+  if Running then
+    Sleep(1500);
+end;
+
+// ユーザー PATH から Dir を除く (1.0.7 までの名前のフォルダ)
+procedure RemoveFromPath(Dir: String);
+var
+  OrigPath, NewPath, Item, Rest: String;
+  P: Integer;
+begin
+  if not RegQueryStringValue(HKCU, 'Environment', 'Path', OrigPath) then
+    exit;
+  NewPath := '';
+  Rest := OrigPath;
+  Rest := Rest + ';';
+  while Rest <> '' do
+  begin
+    P := Pos(';', Rest);
+    Item := Copy(Rest, 1, P - 1);
+    Delete(Rest, 1, P);
+    if (Item <> '') and (CompareText(RemoveBackslashUnlessRoot(Item), Dir) <> 0) then
+    begin
+      if NewPath <> '' then
+        NewPath := NewPath + ';';
+      NewPath := NewPath + Item;
+    end;
+  end;
+  if NewPath <> OrigPath then
+    RegWriteExpandStringValue(HKCU, 'Environment', 'Path', NewPath);
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+    RemoveFromPath(ExpandConstant('{autopf}\neovim-wingui'));
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;

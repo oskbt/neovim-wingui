@@ -1,8 +1,8 @@
 //! 事前起動 (タスクトレイ常駐) の仕組み。
 //!
-//! - `neovim-wingui --tray` がタスクトレイに常駐し、nvim を起動済み (init.vim・プラグイン読み込み済み) の
+//! - `wingnvim --tray` がタスクトレイに常駐し、nvim を起動済み (init.vim・プラグイン読み込み済み) の
 //!   隠れたウィンドウ (待機ウィンドウ、`--standby` で起動) を 1 つ用意しておく。
-//! - 普通に neovim-wingui を起動すると、待機ウィンドウがあればそれに「起動の中身」(カレントディレクトリ・
+//! - 普通に wingnvim を起動すると、待機ウィンドウがあればそれに「起動の中身」(カレントディレクトリ・
 //!   ファイル・位置) を渡して表示させ、自分はすぐ終わる。トレイは次の待機ウィンドウを用意する。
 //! - nvim のオプション (-d など起動時にしか効かないもの) が付いているときは待機ウィンドウを使わない。
 //!
@@ -94,7 +94,7 @@ pub fn logon_task_xml(user: &str, exe: &str) -> String {
     format!(
         r#"<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <RegistrationInfo><Description>neovim-wingui: タスクトレイに待機する (neovim-wingui.ini の [tray] autostart)</Description></RegistrationInfo>
+  <RegistrationInfo><Description>wingnvim: タスクトレイに待機する (wingnvim.ini の [tray] autostart)</Description></RegistrationInfo>
   <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{user}</UserId></LogonTrigger></Triggers>
   <Principals><Principal id="Author"><UserId>{user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
   <Settings>
@@ -260,9 +260,9 @@ mod tests {
 
     #[test]
     fn logon_task_xml_escapes_and_limits_to_user() {
-        let x = logon_task_xml(r"PC\a&b", r"C:\Program Files\<x>\neovim-wingui.exe");
+        let x = logon_task_xml(r"PC\a&b", r"C:\Program Files\<x>\wingnvim.exe");
         assert!(x.contains(r"<UserId>PC\a&amp;b</UserId></LogonTrigger>"), "{x}");
-        assert!(x.contains(r"<Command>C:\Program Files\&lt;x&gt;\neovim-wingui.exe</Command><Arguments>--tray</Arguments>"), "{x}");
+        assert!(x.contains(r"<Command>C:\Program Files\&lt;x&gt;\wingnvim.exe</Command><Arguments>--tray</Arguments>"), "{x}");
         assert!(x.contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>") && x.contains("<Priority>5</Priority>"));
     }
 
