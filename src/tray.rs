@@ -49,6 +49,9 @@ pub const WM_STANDBY_STALE: u32 = 0x8000 + 6; // WM_APP + 6
 pub const WM_RELOAD_CONFIG: u32 = 0x8000 + 9; // WM_APP + 9 (7・8 は main.rs が使う)
 const WM_TRAYICON: u32 = 0x8000 + 5;
 const TIMER_CHECK: usize = 1;
+/// 待機ウィンドウが使われたあと、次を用意し始めるまでの間 (表示したばかりの窓と CPU・ディスクを取り合わない)
+const TIMER_NEXT: usize = 2;
+const NEXT_DELAY_MS: u32 = 1500;
 const CMD_NEW: usize = 1;
 const CMD_CONFIG: usize = 2;
 const CMD_EXIT: usize = 3;
@@ -461,6 +464,9 @@ unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                 if let Some(t) = t.borrow_mut().as_mut() {
                     t.failures = 0;
                     t.spawned = None;
+                    if msg == WM_STANDBY_TAKEN {
+                        t.hold_until = Some(std::time::Instant::now() + std::time::Duration::from_millis(NEXT_DELAY_MS as u64));
+                    }
                     if msg == WM_STANDBY_STALE {
                         let now = std::time::Instant::now();
                         let hold = standby::stale_hold_secs(t.last_stale.map(|s| now.duration_since(s).as_secs()));
@@ -469,10 +475,18 @@ unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                     }
                 }
             });
-            ensure_standby();
+            if msg == WM_STANDBY_TAKEN {
+                SetTimer(hwnd, TIMER_NEXT, NEXT_DELAY_MS + 50, None);
+            } else {
+                ensure_standby();
+            }
             LRESULT(0)
         }
         WM_TIMER => {
+            if wparam.0 == TIMER_NEXT {
+                let _ = KillTimer(hwnd, TIMER_NEXT);
+                ensure_standby();
+            }
             if wparam.0 == TIMER_CHECK {
                 check_config(hwnd, false);
                 ensure_standby();
