@@ -584,7 +584,12 @@ fn main() {
         }
         let standby_mode = raw.iter().any(|a| a == "--standby");
         let raw: Vec<String> = raw.into_iter().filter(|a| a != "--standby").collect();
+        // --info: 新しい窓を開いて、情報の一覧を出す (待機ウィンドウには渡さない)
+        let info = raw.iter().any(|a| a == "--info");
+        SHOW_INFO.store(info, std::sync::atomic::Ordering::Relaxed);
+        let raw: Vec<String> = raw.into_iter().filter(|a| a != "--info").collect();
         let (mut args, new_window, pos, text_file) = split_gui_args(raw);
+        let new_window = new_window || info;
         let (cfg, cfg_warn) = config::load();
         // 待機ウィンドウを使えたはずの起動なのに、使えずに普通に起動するか (読み込み中の表示で理由も見せる)
         let mut no_standby = false;
@@ -601,7 +606,7 @@ fn main() {
             }
             // 事前起動の待機ウィンドウがあれば、それを表示させて終わる (nvim の起動を待たずに済む)
             let cwd = std::env::current_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-            if let Some(req) = standby::request(&args, pos, text_file.clone(), &cwd).filter(|_| cfg.tray) {
+            if let Some(req) = standby::request(&args, pos, text_file.clone(), &cwd).filter(|_| cfg.tray && !info) {
                 no_standby = true;
                 if let Some(h) = tray::find_standby() {
                     let mut pid = 0u32;
@@ -785,6 +790,9 @@ fn main() {
             // この応答は nvim が起動処理を終えてから返る。それまで「読み込み中」を出す
             app.loading = Some(Loading { id, no_standby });
             app.source_gvimrc();
+            if SHOW_INFO.load(std::sync::atomic::Ordering::Relaxed) {
+                app.show_info();
+            }
             app.refresh_cellwidths();
             // 設定ファイルの書き間違いは、窓が見えたときにダイアログで知らせる (待機ウィンドウは表示されたとき)
             if !app.standby {
@@ -900,6 +908,87 @@ vim.env.MYGVIMRC = f
 vim.cmd('silent! source ' .. vim.fn.fnameescape(f))
 "#;
 
+/// --info で起動した: nvim の起動が済んだら情報の一覧を出す
+static SHOW_INFO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 情報の一覧 (:WingnvimInfo)。GUI 側の情報 (引数) と、nvim 側の設定・読み込んだスクリプト・マッピングなどを
+/// 新しいタブの作業用バッファに並べる (phpinfo のようなもの。不具合の報告に貼れる)
+const INFO_LUA: &str = r#"
+local gui = ...
+local out = {}
+local function add(s)
+  for _, l in ipairs(vim.split(tostring(s), '\n', { plain = true })) do out[#out + 1] = (l:gsub('\r', '')) end
+end
+local function sec(t)
+  out[#out + 1] = ''
+  out[#out + 1] = '==== ' .. t .. ' ' .. string.rep('=', math.max(4, 72 - vim.fn.strdisplaywidth(t)))
+end
+local function ex(cmd)
+  local ok, r = pcall(vim.fn.execute, cmd)
+  if not ok then return '(error) ' .. tostring(r) end
+  r = vim.trim(r)
+  return r == '' and '(なし)' or r
+end
+add('wingnvim info  ' .. os.date('%Y-%m-%d %H:%M:%S'))
+add('見出しは ==== で始まります。/^==== で次の見出しへ飛べます')
+sec('wingnvim (GUI)')
+for _, l in ipairs(gui) do add(l) end
+sec('設定ファイル')
+add('$MYVIMRC   = ' .. (vim.env.MYVIMRC or '(なし)'))
+add('$MYGVIMRC  = ' .. (vim.env.MYGVIMRC or '(なし)'))
+for _, k in ipairs({ 'config', 'data', 'state', 'cache' }) do add(string.format('stdpath(%-6s) = %s', k, vim.fn.stdpath(k))) end
+add('$VIMRUNTIME = ' .. (vim.env.VIMRUNTIME or ''))
+sec('読み込んだスクリプト (:scriptnames)')
+add(ex('scriptnames'))
+sec('GUI に関係するオプション (:verbose set)')
+for _, o in ipairs({ 'guifont', 'guifontwide', 'linespace', 'ambiwidth', 'encoding', 'fileencodings', 'fileformats', 'listchars', 'fillchars',
+  'showtabline', 'laststatus', 'cmdheight', 'mouse', 'title', 'titlestring', 'termguicolors', 'background', 'guicursor', 'shell', 'timeoutlen', 'ttimeoutlen' }) do
+  add(ex('verbose set ' .. o .. '?'))
+end
+add('colorscheme = ' .. (vim.g.colors_name or '(なし)'))
+add('setcellwidths() の範囲の数 = ' .. #vim.fn.getcellwidths())
+sec('環境変数 (NVIM / VIM / XDG / NVIMGUI と、ホームの場所)')
+local env, keys = vim.fn.environ(), {}
+for k in pairs(env) do
+  local u = k:upper()
+  if u:find('^NVIM') or u:find('^VIM') or u:find('^XDG_') or u:find('^MYG?VIMRC') or u == 'HOME' or u == 'USERPROFILE' or u == 'LOCALAPPDATA' or u == 'APPDATA' or u == 'TEMP' then
+    keys[#keys + 1] = k
+  end
+end
+table.sort(keys)
+for _, k in ipairs(keys) do add(k .. ' = ' .. env[k]) end
+sec('Neovim (:version)')
+add(ex('version'))
+sec('LSP')
+local names = {}
+local ok, clients = pcall(function() return vim.lsp.get_clients() end)
+for _, c in ipairs(ok and clients or {}) do names[#names + 1] = c.name end
+add(#names > 0 and table.concat(names, ', ') or '(動いていません)')
+sec('マッピング: ノーマル・ビジュアル・オペレーター待ち (:verbose map)')
+add(ex('verbose map'))
+sec('マッピング: 挿入・コマンドライン (:verbose map!)')
+add(ex('verbose map!'))
+sec('マッピング: ターミナル (:verbose tmap)')
+add(ex('verbose tmap'))
+sec('短縮入力 (:verbose abbreviate)')
+add(ex('verbose abbreviate'))
+sec('ユーザーコマンド (:verbose command)')
+add(ex('verbose command'))
+sec('自動コマンド (:autocmd)')
+add(ex('autocmd'))
+sec('メッセージ (:messages)')
+add(ex('messages'))
+vim.cmd('tabnew')
+local buf = vim.api.nvim_get_current_buf()
+vim.api.nvim_buf_set_lines(buf, 0, -1, false, out)
+vim.bo[buf].buftype = 'nofile'
+vim.bo[buf].bufhidden = 'wipe'
+vim.bo[buf].swapfile = false
+vim.bo[buf].modified = false
+pcall(vim.api.nvim_buf_set_name, buf, 'wingnvim-info')
+vim.api.nvim_win_set_cursor(0, { 1, 0 })
+"#;
+
 /// nvim 側に仕込む Lua: スクロール位置を rpcnotify で GUI に送る。
 const SETUP_LUA: &str = r#"
 -- 関数の定義は UI がなくても行う (nvim --clean --headless でテストするため)。
@@ -941,6 +1030,10 @@ _G.nvimgui_report_files = function()
   if ch then vim.rpcnotify(ch, 'nvimgui_files', list) end
   return list
 end
+-- 情報の一覧 (設定・読み込んだスクリプト・マッピングなど) を新しいタブに出す。GUI 側の情報と合わせるので GUI に頼む
+pcall(vim.api.nvim_create_user_command, 'WingnvimInfo', function()
+  if ch then vim.rpcnotify(ch, 'nvimgui_info') end
+end, { desc = 'wingnvim: 設定・読み込んだスクリプト・マッピングの一覧を出す' })
 if ch then
   local g = vim.api.nvim_create_augroup('nvimgui', { clear = true })
   vim.api.nvim_create_autocmd(
@@ -1775,6 +1868,40 @@ impl App {
         self.rpc.notify("nvim_exec_lua", vec![Value::from(CELLW_LUA), Value::Array(vec![Value::Array(list), Value::from(self.cfg.keep_narrow.as_str())])]);
     }
 
+    /// 情報の一覧を nvim の新しいタブに出す (GUI 側の情報を渡して、残りは nvim 側で集める)
+    fn show_info(&mut self) {
+        let r = &self.renderer;
+        let mut l = vec![
+            format!("wingnvim {}", env!("CARGO_PKG_VERSION")),
+            format!("exe          = {}", std::env::current_exe().unwrap_or_default().display()),
+            format!("設定ファイル = {}", config::path().display()),
+            format!("フォント     = {} {}pt (全角: {})", r.font.name, r.font.pt, r.wide_name.as_deref().unwrap_or("同じ")),
+            format!("1 桁の大きさ = {:.2} x {:.2} px, DPI {}", r.cell_w, r.cell_h, r.dpi),
+            format!("画面         = {} 桁 x {} 行", self.grid_size().0, self.grid_size().1),
+            format!("トレイ待機   = {}", if tray::tray_window().is_some() { "動いている" } else { "動いていない" }),
+            format!("ログ         = {}", match LOG_TARGET.read().ok().and_then(|t| t.clone()) {
+                Some(p) => p.display().to_string(),
+                None => "出力していない".into(),
+            }),
+            String::new(),
+            "wingnvim.ini を読んだ結果:".into(),
+        ];
+        // Some(\n 値,\n) と 3 行に分かれる項目を 1 行にまとめる
+        let dump = format!("{:#?}", self.cfg);
+        let mut it = dump.lines().peekable();
+        while let Some(line) = it.next() {
+            if line.trim_end().ends_with("Some(") {
+                let v = it.next().unwrap_or("").trim().trim_end_matches(',').to_string();
+                it.next();
+                l.push(format!("  {line}{v}),"));
+            } else {
+                l.push(format!("  {line}"));
+            }
+        }
+        let lines: Vec<Value> = l.into_iter().map(Value::from).collect();
+        self.rpc.notify("nvim_exec_lua", vec![Value::from(INFO_LUA), Value::Array(vec![Value::Array(lines)])]);
+    }
+
     /// [gvimrc] file の GUI 用の設定を読み込む。nvim は gvimrc を読まないので GUI が読む。
     /// gvim 用のファイルには nvim にない設定 (guioptions など) が混ざるので、エラーの行は飛ばして続ける。
     /// 中で lines / columns を変えられても窓の大きさが正しいので、読んだあとに大きさを送り直す
@@ -2195,6 +2322,9 @@ impl App {
                 }
                 Msg::Notify(name, args) => {
                     log(&format!("notify {name} {args:?}"));
+                    if name == "nvimgui_info" {
+                        self.show_info();
+                    }
                     if name == "nvimgui_files" {
                         if let Some(Value::Array(list)) = args.first() {
                             self.watch_files = list.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect();

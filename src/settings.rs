@@ -34,7 +34,10 @@ pub struct Item {
     pub default: &'static str,
 }
 
-pub const PAGES: [&str; 4] = ["フォント", "ウィンドウ", "入力", "ファイル"];
+pub const PAGES: [&str; 5] = ["フォント", "ウィンドウ", "入力", "ファイル", "情報"];
+const INFO_PAGE: usize = 4;
+const REPO_URL: &str = "https://github.com/oskbt/wingnvim";
+const AUTHOR_URL: &str = "https://github.com/oskbt";
 
 const fn item(page: usize, section: &'static str, key: &'static str, label: &'static str, kind: Kind, default: &'static str, help: &'static str) -> Item {
     Item { page, section, key, label, help, kind, default }
@@ -105,6 +108,40 @@ pub fn font_list_with(list: &str, name: &str) -> String {
     v.join(", ")
 }
 
+/// "~\\" で始まるパスをホームフォルダからのパスにする
+fn expand_home(p: &str) -> std::path::PathBuf {
+    match p.strip_prefix("~\\").or_else(|| p.strip_prefix("~/")) {
+        Some(rest) => dirs::home_dir().unwrap_or_default().join(rest),
+        None => p.into(),
+    }
+}
+
+/// Neovim が最初に読む設定ファイル (init.lua か init.vim)。なければ、置くはずのフォルダ
+pub fn nvim_init(xdg_config: Option<&str>, local_appdata: Option<&str>, appname: Option<&str>) -> std::path::PathBuf {
+    let base: std::path::PathBuf = xdg_config.filter(|s| !s.is_empty()).or(local_appdata).unwrap_or("").into();
+    let dir = base.join(appname.filter(|s| !s.is_empty()).unwrap_or("nvim"));
+    ["init.lua", "init.vim"].iter().map(|f| dir.join(f)).find(|f| f.is_file()).unwrap_or(dir)
+}
+
+/// 読み込んでいる設定ファイルの一覧: (名前, パス, 説明)
+pub fn loaded_files(cfg: &config::Config) -> Vec<(&'static str, std::path::PathBuf, &'static str)> {
+    let env = |k: &str| std::env::var(k).ok();
+    let mut v = vec![
+        ("wingnvim の設定", config::path(), "この画面で編集しているファイル"),
+        (
+            "Neovim の設定",
+            nvim_init(env("XDG_CONFIG_HOME").as_deref(), env("LOCALAPPDATA").as_deref(), env("NVIM_APPNAME").as_deref()),
+            "Neovim が最初に読むファイル。ここから読み込まれるファイルは :scriptnames で見られます",
+        ),
+    ];
+    match &cfg.gvimrc {
+        Some(f) => v.push(("GUI 用の設定 (gvimrc)", expand_home(f), "Neovim の設定のあとに wingnvim が読み込みます")),
+        None => v.push(("GUI 用の設定 (gvimrc)", std::path::PathBuf::new(), "指定なし (「ファイル」のページで指定できます)")),
+    }
+    v.push(("ログ", cfg.log_file_path(), if cfg.log { "出力中" } else { "出力していません" }));
+    v
+}
+
 const ID_OK: usize = 1;
 const ID_CANCEL: usize = 2;
 const ID_APPLY: usize = 10;
@@ -113,8 +150,12 @@ const ID_PAGE: usize = 900;
 const ID_CTL: usize = 1000;
 const ID_BROWSE: usize = 2000;
 const ID_HELP: usize = 3000;
+const ID_INFO_OPEN: usize = 4000;
+const ID_LINK: usize = 4100;
 
 struct Ui {
+    /// 情報のページの「開く」で開くファイル
+    files: Vec<std::path::PathBuf>,
     ctl: Vec<HWND>,
     pages: Vec<Vec<HWND>>,
     initial: Vec<String>,
@@ -165,14 +206,14 @@ unsafe fn show_page(page: usize) {
 unsafe fn build(hwnd: HWND, scale: f32, font: HFONT) {
     let s = |v: i32| (v as f32 * scale).round() as i32;
     let text = std::fs::read_to_string(config::path()).unwrap_or_else(|_| config::default_text());
-    let mut ui = Ui { ctl: Vec::new(), pages: vec![Vec::new(); PAGES.len()], initial: Vec::new() };
+    let mut ui = Ui { files: Vec::new(), ctl: Vec::new(), pages: vec![Vec::new(); PAGES.len()], initial: Vec::new() };
     let tab = WS_TABSTOP.0;
     for (p, name) in PAGES.iter().enumerate() {
         // 押し込んだ形のラジオボタンをページの切り替えに使う
         let style = 0x9 | 0x1000 | if p == 0 { WS_GROUP.0 | tab } else { 0 };
-        make(hwnd, w!("BUTTON"), name, style, Default::default(), (s(16 + p as i32 * 124), s(12), s(120), s(28)), ID_PAGE + p, font);
+        make(hwnd, w!("BUTTON"), name, style, Default::default(), (s(16 + p as i32 * 118), s(12), s(112), s(28)), ID_PAGE + p, font);
     }
-    let mut row = [0i32; 4];
+    let mut row = [0i32; PAGES.len()];
     for (i, it) in ITEMS.iter().enumerate() {
         let y = 56 + row[it.page] * 68;
         row[it.page] += 1;
@@ -214,6 +255,35 @@ unsafe fn build(hwnd: HWND, scale: f32, font: HFONT) {
         page.push(ctl);
         ui.ctl.push(ctl);
         ui.initial.push(v);
+    }
+    // 情報のページ: 版、読み込んでいる設定ファイル、GitHub へのリンク
+    {
+        let (cfg, _) = config::load();
+        let page = &mut ui.pages[INFO_PAGE];
+        page.push(make(hwnd, w!("STATIC"), &format!("wingnvim {}", env!("CARGO_PKG_VERSION")), 0, Default::default(), (s(16), s(58), s(300), s(20)), 0, font));
+        page.push(make(hwnd, w!("STATIC"), "読み込んでいる設定ファイル", 0, Default::default(), (s(16), s(92), s(400), s(20)), 0, font));
+        for (k, (name, path, note)) in loaded_files(&cfg).into_iter().enumerate() {
+            let y = 120 + k as i32 * 62;
+            page.push(make(hwnd, w!("STATIC"), name, 0, Default::default(), (s(16), s(y + 4), s(170), s(20)), 0, font));
+            let shown = if path.as_os_str().is_empty() { String::new() } else { path.display().to_string() };
+            // 読み取り専用の欄 (選んでコピーできる)
+            page.push(make(hwnd, w!("EDIT"), &shown, 0x80 | 0x800 | tab, WS_EX_CLIENTEDGE, (s(190), s(y), s(318), s(24)), 0, font));
+            let b = make(hwnd, w!("BUTTON"), "開く", tab, Default::default(), (s(514), s(y - 1), s(86), s(26)), ID_INFO_OPEN + k, font);
+            let _ = windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(b, path.is_file());
+            page.push(b);
+            let note = if path.as_os_str().is_empty() || path.is_file() { note.to_string() } else { format!("{note} (ファイルはまだありません)") };
+            page.push(make(hwnd, w!("STATIC"), &note, 0, Default::default(), (s(190), s(y + 28), s(410), s(30)), ID_HELP, font));
+            ui.files.push(path);
+        }
+        let y = 120 + 4 * 62 + 14;
+        page.push(make(hwnd, w!("STATIC"), "GitHub", 0, Default::default(), (s(16), s(y + 5), s(170), s(20)), 0, font));
+        page.push(make(hwnd, w!("BUTTON"), "oskbt/wingnvim (ソース・リリース)", tab, Default::default(), (s(190), s(y), s(250), s(28)), ID_LINK, font));
+        page.push(make(hwnd, w!("BUTTON"), "作者: oskbt", tab, Default::default(), (s(448), s(y), s(152), s(28)), ID_LINK + 1, font));
+    }
+    {
+        let y = 120 + 4 * 62 + 14 + 38;
+        let b = make(hwnd, w!("BUTTON"), "詳しい情報を新しい窓に出す (読み込んだスクリプト・マッピングの一覧)", tab, Default::default(), (s(190), s(y), s(410), s(28)), ID_LINK + 2, font);
+        ui.pages[INFO_PAGE].push(b);
     }
     let by = 56 + 6 * 68 + 8;
     make(hwnd, w!("BUTTON"), "設定ファイルを開く", tab | WS_GROUP.0, Default::default(), (s(16), s(by), s(150), s(28)), ID_OPEN_INI, font);
@@ -357,6 +427,19 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                 ID_OPEN_INI => crate::tray::open_config(),
                 _ if (ID_PAGE..ID_PAGE + PAGES.len()).contains(&id) && code == 0 => show_page(id - ID_PAGE),
                 _ if (ID_BROWSE..ID_BROWSE + ITEMS.len()).contains(&id) && code == 0 => browse(hwnd, id - ID_BROWSE),
+                _ if (ID_INFO_OPEN..ID_INFO_OPEN + 8).contains(&id) && code == 0 => {
+                    // wingnvim 自身で開く
+                    if let Some(f) = UI.with(|u| u.borrow().as_ref().and_then(|ui| ui.files.get(id - ID_INFO_OPEN).cloned())) {
+                        let _ = std::process::Command::new(std::env::current_exe().unwrap_or_default()).arg(f).spawn();
+                    }
+                }
+                4102 if code == 0 => {
+                    let _ = std::process::Command::new(std::env::current_exe().unwrap_or_default()).arg("--info").spawn();
+                }
+                ID_LINK | 4101 if code == 0 => {
+                    let url = HSTRING::from(if id == ID_LINK { REPO_URL } else { AUTHOR_URL });
+                    windows::Win32::UI::Shell::ShellExecuteW(hwnd, w!("open"), &url, None, None, SW_SHOWNORMAL);
+                }
                 _ => {}
             }
             LRESULT(0)
@@ -495,6 +578,22 @@ mod tests {
         let (c, w) = config::Config::parse(&apply_values(&t, &now, &back));
         assert!(w.is_empty(), "{w:?}");
         assert_eq!(c.columns, None);
+    }
+
+    #[test]
+    fn finds_the_nvim_init_file() {
+        let d = std::env::temp_dir().join(format!("wingnvim-init-test-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("nvim")).unwrap();
+        let base = d.to_str().unwrap();
+        // なければ置くはずのフォルダ
+        assert_eq!(nvim_init(None, Some(base), None), d.join("nvim"));
+        std::fs::write(d.join("nvim").join("init.vim"), "").unwrap();
+        assert_eq!(nvim_init(None, Some(base), None), d.join("nvim").join("init.vim"));
+        // XDG_CONFIG_HOME と NVIM_APPNAME が優先
+        assert_eq!(nvim_init(Some(base), Some("C:\\nowhere"), Some("other")), d.join("other"));
+        let _ = std::fs::remove_dir_all(&d);
+        assert_eq!(expand_home("C:\\a\\b"), std::path::PathBuf::from("C:\\a\\b"));
+        assert!(expand_home("~\\.vim\\_gnvimrc").ends_with(".vim\\_gnvimrc"));
     }
 
     #[test]
