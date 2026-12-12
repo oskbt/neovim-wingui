@@ -59,6 +59,12 @@ unsafe fn fit_glyph(layout: &IDWriteTextLayout, maxw: f32, x: f32, avail: f32, g
     (x + (avail - ink_w * s) / 2.0 - ink_l * s, s)
 }
 
+/// 罫線・ブロック要素 (U+2500〜259F) と Powerline の記号。隣の桁の字形とつながるように作られているので、
+/// はみ出させたりインクを中央に寄せたりせず、字形の枠を桁の枠にそのまま合わせる
+fn joins_cells(text: &str) -> bool {
+    matches!(text.chars().next().map(|c| c as u32), Some(0x2500..=0x259F | 0xE0B0..=0xE0BF))
+}
+
 /// 文字を描くときのオプション。カラーフォント (絵文字) は色付きで描く。指定しないと単色の輪郭になる
 const TEXT_COLOR: D2D1_DRAW_TEXT_OPTIONS = D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT;
 const TEXT_CLIP: D2D1_DRAW_TEXT_OPTIONS = D2D1_DRAW_TEXT_OPTIONS(D2D1_DRAW_TEXT_OPTIONS_CLIP.0 | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT.0);
@@ -479,7 +485,8 @@ impl Renderer {
                                             let gw = gm.widthIncludingTrailingWhitespace;
                                             let x = i as f32 * cw;
                                             // 後ろに続く空白のぶんまでは、はみ出してよい
-                                            let avail = if gw > avail + 0.5 {
+                                            let joins = joins_cells(&cell.text);
+                                            let avail = if gw > avail + 0.5 && !joins {
                                                 let after = i + span as usize;
                                                 let need = ((gw - avail) / cw).ceil() as usize;
                                                 let free = (after..after + need).take_while(|&k| k >= row.len() || row[k].text == " ").count();
@@ -489,7 +496,7 @@ impl Renderer {
                                             };
                                             let squeeze = gw > avail + 0.5;
                                             if squeeze {
-                                                let (gx, s) = fit_glyph(&l, cw * (span + 8.0), x, avail, gw);
+                                                let (gx, s) = if joins { (x, avail / gw) } else { fit_glyph(&l, cw * (span + 8.0), x, avail, gw) };
                                                 rt.SetTransform(&windows::Foundation::Numerics::Matrix3x2 { M11: s, M12: 0.0, M21: 0.0, M22: 1.0, M31: gx * (1.0 - s), M32: tabbar.h });
                                                 rt.DrawTextLayout(D2D_POINT_2F { x: gx, y }, &l, &brush, TEXT_COLOR);
                                                 rt.SetTransform(&windows::Foundation::Numerics::Matrix3x2::translation(0.0, tabbar.h));
@@ -576,7 +583,8 @@ impl Renderer {
                         let _ = layout.GetMetrics(&mut gm);
                         let gw = gm.widthIncludingTrailingWhitespace;
                         let mut avail = cell_px;
-                        if gw > avail + 0.5 {
+                        let joins = joins_cells(&cell.text);
+                        if gw > avail + 0.5 && !joins {
                             let after = ccol + if wide_cell { 2 } else { 1 };
                             let need = ((gw - avail) / cw).ceil() as usize;
                             let free = (after..after + need).take_while(|&k| k >= row.len() || row[k].text == " ").count();
@@ -585,7 +593,7 @@ impl Renderer {
                         brush.SetColor(&color(cfg));
                         rt.PushAxisAlignedClip(&rect, D2D1_ANTIALIAS_MODE_ALIASED);
                         if gw > avail + 0.5 {
-                            let (gx, s) = fit_glyph(&layout, cell_px + cw * 8.0, x, avail, gw);
+                            let (gx, s) = if joins { (x, avail / gw) } else { fit_glyph(&layout, cell_px + cw * 8.0, x, avail, gw) };
                             rt.SetTransform(&windows::Foundation::Numerics::Matrix3x2 { M11: s, M12: 0.0, M21: 0.0, M22: 1.0, M31: gx * (1.0 - s), M32: tabbar.h });
                             rt.DrawTextLayout(D2D_POINT_2F { x: gx, y }, &layout, &brush, TEXT_COLOR);
                             rt.SetTransform(&windows::Foundation::Numerics::Matrix3x2::translation(0.0, tabbar.h));
