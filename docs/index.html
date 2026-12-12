@@ -1,0 +1,514 @@
+<!DOCTYPE html>
+<html lang="en" data-lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>wingnvim - Neovim GUI for Windows</title>
+<meta name="claude:search" content="Introduction page for wingnvim, a native Neovim GUI for Windows written in Rust with Win32 and Direct2D. It shows screenshots, a tab bar demo you can add tabs to, measured file-open times, and a feature list. It also covers color emoji, wide symbols that no longer overlap, and the settings window. Light page in the logo's blue and green, in English and Japanese, with a download link.">
+<meta name="description" content="wingnvim is a GUI app for Neovim on Windows. It runs the Neovim you already have and adds inline Japanese input, symbol width adjustment, color emoji, multi-row tabs, tray standby for faster startup, gvimrc loading and a settings window.">
+<link rel="icon" href="icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Sans+JP:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+/* Layout idea: the logo is two ribbons, blue and green. Blue is the Windows side (what wingnvim draws),
+   green is the Neovim side (what Neovim does). Light, airy page; the dark editor screenshots sit on it as objects. */
+:root {
+  --bg: #f3f8fb;
+  --surface: #ffffff;
+  --ink: #0c2233;
+  --dim: #4a6072;
+  --line: #d3e0ea;
+  --blue: #0877b8;        /* text and buttons */
+  --green: #0b8a2e;
+  --blue-hi: #20b8f0;     /* fills: the icon's own blue and green */
+  --green-hi: #34d840;
+  --slab: #dff0f9;
+  --on-accent: #ffffff;
+  --app-bg: #14161b; --app-bar: #25282f; --app-tab: #2f333b; --app-text: #e4e7ec; --app-dim: #98a0ad;
+  --display: "IBM Plex Sans", "IBM Plex Sans JP", "Yu Gothic UI", "Segoe UI", sans-serif;
+  --body: "IBM Plex Sans", "IBM Plex Sans JP", "Yu Gothic UI", "Segoe UI", sans-serif;
+  --mono: "IBM Plex Mono", "Cascadia Mono", Consolas, monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0a1924; --surface: #10283a; --ink: #e9f2f8; --dim: #9fb5c6; --line: #1f3d55;
+    --blue: #3fbef5; --green: #4fe062; --slab: #0f3149; --on-accent: #06202c;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0a1924; --surface: #10283a; --ink: #e9f2f8; --dim: #9fb5c6; --line: #1f3d55;
+  --blue: #3fbef5; --green: #4fe062; --slab: #0f3149; --on-accent: #06202c;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html { background: var(--bg); }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 400 17px/1.65 var(--body); }
+html[data-lang="ja"] body { line-height: 1.85; }
+html[data-lang="ja"] h1, html[data-lang="ja"] h2 { word-break: auto-phrase; }
+html[data-lang="en"] .ja, html[data-lang="ja"] .en { display: none; }
+a { color: var(--blue); text-underline-offset: 3px; }
+a:focus-visible, button:focus-visible { outline: 3px solid var(--green-hi); outline-offset: 3px; }
+img { max-width: 100%; height: auto; display: block; }
+code, kbd { font-family: var(--mono); font-size: .9em; }
+.wrap { max-width: 1120px; margin: 0 auto; padding: 0 24px; overflow-x: clip; }
+.win { color: var(--blue); } .nv { color: var(--green); }
+
+header.top { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 20px 0; }
+.brand { display: flex; align-items: center; gap: 10px; font: 700 21px/1 var(--display); color: var(--ink); text-decoration: none; }
+.brand img { width: 30px; height: 30px; }
+nav { display: flex; align-items: center; gap: 20px; font-size: 15px; }
+nav a { color: var(--dim); text-decoration: none; }
+nav a:hover { color: var(--ink); }
+.lang { font: 500 13px/1 var(--mono); color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 999px; padding: 8px 14px; cursor: pointer; }
+
+.hero { padding: 36px 0 0; display: grid; gap: 24px; }
+h1 { font: 700 clamp(36px, 6vw, 68px)/1.06 var(--display); letter-spacing: -.02em; margin: 0; text-wrap: balance; max-width: 13em; }
+html[data-lang="ja"] h1 { font-size: clamp(30px, 5vw, 56px); line-height: 1.22; letter-spacing: 0; }
+.lede { max-width: 64ch; color: var(--dim); font-size: 18px; display: grid; gap: 12px; }
+.lede p { margin: 0; }
+.lede strong { color: var(--ink); font-weight: 600; }
+.cta { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+.btn { display: inline-block; font-weight: 600; text-decoration: none; padding: 12px 22px; border-radius: 999px; border: 1.5px solid var(--ink); color: var(--ink); }
+.btn.primary { background: var(--blue); border-color: var(--blue); color: var(--on-accent); }
+.btn:hover { filter: brightness(1.1); }
+.meta { font: 400 13px/1.5 var(--mono); color: var(--dim); }
+.shot { border-radius: 10px; overflow: hidden; box-shadow: 0 18px 50px rgba(12, 34, 51, .28); background: var(--app-bg); }
+.shot.plain { box-shadow: 0 8px 26px rgba(12, 34, 51, .18); }
+.cmp { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 18px; margin-top: 22px; }
+.cmp figure { margin: 0; } .cmp img { display: block; width: 100%; height: auto; }
+.cmp figcaption { margin-top: 8px; font: 500 14px var(--mono); color: var(--dim); }
+
+/* the hero screenshot sits on a slab crossed by the logo's two ribbons */
+.stage { position: relative; margin-top: 20px; padding: 72px 0 0; }
+.stage::before { content: ""; position: absolute; inset: 0 -24px 22% -24px; background: var(--slab); border-radius: 28px; }
+.stage svg { position: absolute; inset: 0 -24px 22% -24px; width: calc(100% + 48px); height: 78%; }
+.stage .shot { position: relative; max-width: 860px; width: 86%; margin: 0 auto; }
+
+/* how it works (diagram) */
+.how { margin: 22px 0 8px; color: var(--ink); }
+.how-scroll { overflow-x: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 4px; padding: 24px; }
+.how svg { display: block; width: 100%; min-width: 760px; height: auto; font-family: var(--body); }
+.how figcaption { margin-top: 12px; color: var(--dim); font-size: 15px; max-width: 70ch; }
+.dg-h { font-size: 14px; font-weight: 600; fill: currentColor; }
+.dg-m { font-size: 14px; fill: currentColor; }
+.dg-s { font-size: 12.5px; fill: var(--dim); }
+.dg-mono { font: 500 15px var(--mono); }
+.dg-wint { fill: var(--blue); } .dg-nvt { fill: var(--green); }
+.dg-term { fill: none; stroke: var(--dim); stroke-width: 1.5; stroke-dasharray: 6 5; }
+.dg-win { fill: var(--slab); stroke: var(--blue); stroke-width: 2; }
+.dg-nv { fill: none; stroke: var(--green); stroke-width: 2; }
+.dg-chip { fill: var(--surface); stroke: var(--line); }
+.dg-line { stroke: currentColor; stroke-width: 1.5; }
+.tabfig { margin-top: 26px; }
+.tg-win { fill: var(--app-bg); } .tg-bar { fill: var(--app-bar); } .tg-tab { fill: var(--app-tab); }
+.tg-new { stroke: var(--blue-hi); stroke-width: 1.5; }
+.tg-drag { fill: var(--app-tab); stroke: var(--blue-hi); stroke-width: 2; }
+.tg-slot { fill: none; stroke: var(--app-dim); stroke-width: 1; stroke-dasharray: 4 3; }
+.tg-mark { stroke: var(--blue-hi); stroke-width: 3; }
+.tg-txt { font: 400 11.5px var(--mono); fill: var(--app-text); } .tg-n { fill: var(--app-dim); }
+.tg-code { fill: var(--app-tab); }
+.tg-arrow { fill: none; stroke: var(--blue); stroke-width: 2; } .tg-ah { fill: var(--blue); }
+.tg-cur { fill: #fff; stroke: #000; stroke-width: 1; }
+.mini { display: block; width: 100%; height: auto; margin-bottom: 12px; border: 1px solid var(--line); }
+.mn-sel { fill: var(--blue-hi); opacity: .45; } .mn-key, .mn-pop { fill: var(--app-bar); stroke: var(--app-dim); stroke-width: 1; }
+.mn-k { font: 500 10px var(--mono); fill: var(--app-text); } .mn-s { font-size: 9.5px; fill: var(--app-text); } .mn-b { font-size: 8.5px; fill: var(--app-text); }
+.mn-dim { fill: var(--app-dim); } .mn-jp { font-size: 12px; fill: var(--app-text); } .mn-ul { stroke: var(--blue-hi); stroke-width: 1.5; }
+.mn-file { fill: var(--surface); stroke: var(--dim); stroke-width: 1.5; } .mn-fold { fill: none; stroke: var(--dim); stroke-width: 1.5; }
+.mn-div { stroke: var(--app-tab); stroke-width: 2; } .mn-track { fill: var(--app-bar); } .mn-thumb { fill: var(--app-dim); }
+.mn-btn { fill: var(--app-tab); } .mn-pri { fill: var(--blue); }
+.mn-list { fill: var(--surface); stroke: var(--line); } .mn-row { fill: var(--line); } .mn-on { fill: var(--blue-hi); }
+.mn-screen { fill: none; stroke: var(--dim); stroke-width: 1.5; } .mn-corner { fill: none; stroke: var(--blue); stroke-width: 2; }
+
+section { padding: 64px 0 8px; }
+.kick { display: flex; align-items: center; gap: 10px; font: 500 13px/1 var(--mono); color: var(--dim); margin-bottom: 14px; }
+.kick::before { content: ""; width: 34px; height: 8px; border-radius: 4px; background: linear-gradient(90deg, var(--blue-hi) 0 50%, var(--green-hi) 50% 100%); }
+h2 { font: 700 clamp(28px, 4vw, 44px)/1.12 var(--display); margin: 0 0 14px; text-wrap: balance; max-width: 20em; }
+html[data-lang="ja"] h2 { line-height: 1.32; }
+h3 { font: 600 18px/1.35 var(--body); margin: 0 0 6px; }
+p { margin: 0 0 14px; }
+.prose { max-width: 65ch; color: var(--dim); }
+.prose strong { color: var(--ink); font-weight: 600; }
+
+/* tab bar demo: the app's own colors in both themes */
+.demo { margin-top: 26px; background: var(--app-bar); border-radius: 10px; overflow: hidden; box-shadow: 0 8px 26px rgba(12, 34, 51, .18); }
+.demo .title { display: flex; align-items: center; gap: 8px; padding: 8px 12px; font: 400 13px/1 var(--body); color: var(--app-dim); }
+.demo .title img { width: 16px; height: 16px; }
+.tabs { display: grid; gap: 2px 2px; padding: 0 44px 0 6px; position: relative; }
+.tab { min-width: 0; height: 30px; display: flex; align-items: center; gap: 6px; padding: 0 8px 0 10px; background: var(--app-tab); border-radius: 6px 6px 0 0; font: 400 13.5px/1 var(--mono); color: var(--app-dim); position: relative; }
+.tab i { font: 400 9px/1 var(--mono); position: absolute; left: 4px; top: 2px; font-style: normal; opacity: .8; }
+.tab span { overflow: hidden; white-space: nowrap; flex: 1; padding-top: 5px; }
+.tab b { font-weight: 400; opacity: .6; }
+.tab.cur { background: var(--app-bg); color: var(--app-text); }
+.tabs .plus { position: absolute; right: 12px; bottom: 6px; color: var(--app-dim); font: 400 18px/1 var(--mono); }
+.pane { background: var(--app-bg); padding: 14px 16px; font: 400 13.5px/1.6 var(--mono); color: var(--app-dim); min-height: 96px; }
+.pane .k { color: var(--blue-hi); } .pane .c { color: var(--green-hi); }
+.controls { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 16px; }
+.controls button { font: 500 15px/1 var(--body); color: var(--ink); background: var(--surface); border: 1.5px solid var(--ink); border-radius: 999px; padding: 11px 18px; cursor: pointer; }
+.controls button:hover { border-color: var(--blue); color: var(--blue); }
+.controls output { font: 400 14px/1.4 var(--mono); color: var(--dim); }
+
+/* timing chart */
+.chart { margin: 26px 0 12px; display: grid; gap: 8px; max-width: 860px; padding-right: 46px; }
+.row { display: grid; grid-template-columns: minmax(150px, 250px) 1fr; gap: 14px; align-items: center; }
+.row .lab { font-size: 15px; }
+.row .lab small { display: block; color: var(--dim); font-size: 13px; }
+.bar { height: 26px; background: var(--surface); border: 1px solid var(--line); border-radius: 4px; position: relative; }
+.bar i { position: absolute; display: block; }
+.bar .rg { top: 12px; height: 2px; background: var(--ink); }
+.bar .bx { top: 5px; height: 16px; min-width: 2px; background: #c3ccd6; outline: 1px solid var(--dim); outline-offset: -1px; }
+.bar .md { top: 1px; height: 24px; width: 2px; margin-left: -1px; background: var(--ink); }
+.bar.w { border-color: var(--blue); background: color-mix(in srgb, var(--blue-hi) 12%, var(--surface)); }
+.bar.w .rg, .bar.w .md { background: var(--blue); }
+.bar.w .bx { background: var(--blue-hi); outline-color: var(--blue); }
+.bar.w span { color: var(--blue); font-weight: 700; }
+.row.top .lab { font-weight: 700; }
+.row.top .lab small { font-weight: 400; }
+.bar span { position: absolute; top: 0; height: 100%; display: flex; align-items: center; padding-left: 8px; font: 500 14px/1 var(--mono); font-variant-numeric: tabular-nums; }
+.row.axis .ticks { position: relative; height: 18px; font: 400 12px/1 var(--mono); color: var(--dim); }
+.row.axis .ticks span { white-space: nowrap; position: absolute; top: 0; padding-left: 4px; border-left: 1px solid var(--line); height: 100%; }
+.note { font-size: 14px; color: var(--dim); max-width: 75ch; }
+
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(270px, 100%), 1fr)); gap: 30px 36px; margin-top: 30px; }
+.grid div p { color: var(--dim); font-size: 15.5px; margin: 0; }
+.grid h3::before { content: ""; display: inline-block; width: 9px; height: 9px; margin-right: 10px; vertical-align: 1px; }
+.grid.w h3::before { background: var(--blue-hi); }
+.grid.n h3::before { background: var(--green-hi); }
+.two { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap: 36px; align-items: center; }
+pre { margin: 0; background: var(--app-bg); border-radius: 10px; padding: 18px; overflow-x: auto; font: 400 14px/1.6 var(--mono); color: var(--app-text); }
+pre .c { color: var(--app-dim); } pre .s { color: var(--green-hi); } pre .h { color: var(--blue-hi); }
+footer { margin-top: 64px; border-top: 1px solid var(--line); padding: 28px 0 48px; color: var(--dim); font-size: 14px; display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: space-between; }
+@media (max-width: 640px) {
+  body { font-size: 16px; } nav a.opt { display: none; }
+  .row { grid-template-columns: 1fr; gap: 6px; }
+  .stage { padding-top: 28px; }
+}
+@media (prefers-reduced-motion: no-preference) { .tab { transition: background .15s; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <a class="brand" href="#top" id="top"><img src="icon.png" alt="">wingnvim</a>
+    <nav>
+      <a class="opt" href="#windows"><span class="en">Windows feel</span><span class="ja">操作感</span></a>
+      <a class="opt" href="#speed"><span class="en">Speed</span><span class="ja">速さ</span></a>
+      <a class="opt" href="#glyphs"><span class="en">Symbols</span><span class="ja">文字</span></a>
+      <a class="opt" href="#tabs"><span class="en">Tabs</span><span class="ja">タブ</span></a>
+      <a class="opt" href="#settings"><span class="en">Settings</span><span class="ja">設定</span></a>
+      <a href="https://github.com/oskbt/wingnvim">GitHub</a>
+      <button class="lang" id="lang" type="button" aria-label="Switch language">日本語</button>
+    </nav>
+  </header>
+
+  <div class="hero">
+    <h1>
+      <span class="en">A <span class="nv">Neovim</span> GUI for <span class="win">Windows</span></span>
+      <span class="ja"><span class="win">Windows</span> 専用の <span class="nv">Neovim</span> GUI</span>
+    </h1>
+    <div class="lede">
+      <p class="en">wingnvim is a GUI for Windows that runs the <a href="https://neovim.io/">Neovim</a> you already have installed. Your existing config and plugins work as they are.</p>
+      <p class="en">It supports inline Japanese input, symbol width adjustment, color emoji, multi-row tabs, tray standby for faster startup, gvimrc loading and more.</p>
+      <p class="ja">wingnvim は、インストール済みの <a href="https://neovim.io/">Neovim</a> を使う Windows 専用の GUI です。既存の設定やプラグインをそのまま利用できます。</p>
+      <p class="ja">日本語のインライン入力、記号の表示幅調整、カラー絵文字、多段タブ、タスクトレイ常駐による事前起動、gvimrc の読み込みなどに対応しています。</p>
+    </div>
+    <div class="cta">
+      <a class="btn primary" href="https://github.com/oskbt/wingnvim/releases/latest"><span class="en">Download for Windows</span><span class="ja">ダウンロード (Windows)</span></a>
+      <a class="btn" href="https://github.com/oskbt/wingnvim"><span class="en">Source on GitHub</span><span class="ja">ソースコード (GitHub)</span></a>
+      <span class="meta"><span class="en">Windows 10 / 11 x64 · needs Neovim 0.10+ installed · MIT</span><span class="ja">Windows 10 / 11 x64 · Neovim 0.10 以降が別に必要 · MIT</span></span>
+    </div>
+  </div>
+  <div class="stage">
+    <svg viewBox="0 0 1200 420" preserveAspectRatio="none" aria-hidden="true">
+      <path d="M-60 310 C 160 30, 320 30, 470 250 S 760 430, 910 130 S 1150 50, 1260 210" fill="none" stroke="#20b8f0" stroke-width="84" stroke-linecap="round" opacity=".9"/>
+      <path d="M-60 120 C 200 390, 370 410, 530 180 S 820 10, 970 280 S 1160 390, 1260 250" fill="none" stroke="#34d840" stroke-width="84" stroke-linecap="round" opacity=".82"/>
+    </svg>
+    <div class="shot"><img src="hero.png" width="1266" height="793" alt="wingnvim window with three splits, each with its own scrollbar, and a tab bar with three tabs"></div>
+  </div>
+  <section id="install">
+    <div class="kick"></div>
+    <div>
+      <div>
+        <h2><span class="en">Installation</span><span class="ja">インストール</span></h2>
+        <div class="prose">
+          <p class="en">Get the installer or the zip from <a href="https://github.com/oskbt/wingnvim/releases/latest">Releases</a>. You need <strong>Neovim 0.10 or later</strong> on your PATH.</p>
+          <p class="en">The files are not code-signed yet, so Windows SmartScreen may stop the installer. Choose “More info”, then “Run anyway”. The source and the build workflow are public.</p>
+          <p class="ja"><a href="https://github.com/oskbt/wingnvim/releases/latest">Releases</a> からインストーラーか zip を入手してください。<strong>Neovim 0.10 以降</strong>が PATH にある必要があります。</p>
+          <p class="ja">まだコード署名をしていないので、Windows の SmartScreen がインストーラーを止めることがあります。「詳細情報」→「実行」で進めます。ソースとビルドの手順は公開しています。</p>
+          <p><a class="btn primary" href="https://github.com/oskbt/wingnvim/releases/latest"><span class="en">Go to Releases</span><span class="ja">Releases を開く</span></a></p>
+        </div>
+      </div>
+
+    </div>
+  </section>
+
+  <section id="how">
+    <div class="kick"></div>
+    <h2><span class="en">How wingnvim works</span><span class="ja">wingnvim の仕組み</span></h2>
+  <figure class="how">
+    <div class="how-scroll">
+    <svg viewBox="0 0 960 350" role="img" aria-label="In a terminal, Neovim runs inside the terminal app, which owns the window. With wingnvim, wingnvim.exe is the window: it sends your keys and mouse to your own Neovim and draws the screen Neovim describes, adding tabs, scrollbars, text drawing and a settings window.">
+      <defs><marker id="dg-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="currentColor"/></marker></defs>
+      <text x="0" y="18" class="en dg-h">In a terminal</text><text x="0" y="18" class="ja dg-h">ターミナルで使うとき</text>
+      <rect x="1" y="30" width="958" height="84" class="dg-term"/>
+      <text x="18" y="62" class="en dg-m">Terminal app (Windows Terminal, etc.)</text><text x="18" y="62" class="ja dg-m">ターミナル (Windows Terminal など)</text>
+      <text x="18" y="86" class="en dg-s">The window, tabs, scrolling and Japanese input belong to the terminal</text><text x="18" y="86" class="ja dg-s">ウィンドウ・タブ・スクロール・日本語入力は、ターミナルの機能</text>
+      <rect x="700" y="44" width="244" height="56" class="dg-nv"/>
+      <text x="822" y="68" class="dg-mono dg-nvt" text-anchor="middle">nvim</text>
+      <text x="822" y="88" class="en dg-s" text-anchor="middle">config, plugins, editing</text><text x="822" y="88" class="ja dg-s" text-anchor="middle">設定・プラグイン・編集</text>
+      <text x="0" y="160" class="en dg-h">With wingnvim</text><text x="0" y="160" class="ja dg-h">wingnvim で使うとき</text>
+      <text x="0" y="214" class="en dg-m">Keyboard</text><text x="0" y="214" class="ja dg-m">キーボード</text>
+      <text x="0" y="242" class="en dg-m">Mouse</text><text x="0" y="242" class="ja dg-m">マウス</text>
+      <text x="0" y="270" class="en dg-m">Dropped files</text><text x="0" y="270" class="ja dg-m">ファイルのドロップ</text>
+      <text x="0" y="298" class="en dg-m">Japanese input (IME)</text><text x="0" y="298" class="ja dg-m">日本語入力 (IME)</text>
+      <line x1="152" y1="256" x2="194" y2="256" class="dg-line" marker-end="url(#dg-arrow)"/>
+      <rect x="200" y="174" width="368" height="164" class="dg-win"/>
+      <text x="216" y="200" class="dg-mono dg-wint">wingnvim.exe</text>
+      <text x="216" y="220" class="en dg-s">the Windows window</text><text x="216" y="220" class="ja dg-s">ウィンドウの表示と入力</text>
+      <rect x="216" y="234" width="160" height="36" class="dg-chip"/>
+      <text x="296" y="257" class="en dg-s" text-anchor="middle">Tab bar</text><text x="296" y="257" class="ja dg-s" text-anchor="middle">タブバー</text>
+      <rect x="392" y="234" width="160" height="36" class="dg-chip"/>
+      <text x="472" y="257" class="en dg-s" text-anchor="middle">Scrollbars</text><text x="472" y="257" class="ja dg-s" text-anchor="middle">スクロールバー</text>
+      <rect x="216" y="284" width="160" height="36" class="dg-chip"/>
+      <text x="296" y="307" class="en dg-s" text-anchor="middle">Text and emoji drawing</text><text x="296" y="307" class="ja dg-s" text-anchor="middle">文字・絵文字の描画</text>
+      <rect x="392" y="284" width="160" height="36" class="dg-chip"/>
+      <text x="472" y="307" class="en dg-s" text-anchor="middle">Settings window, tray</text><text x="472" y="307" class="ja dg-s" text-anchor="middle">設定画面・トレイ常駐</text>
+      <line x1="574" y1="226" x2="694" y2="226" class="dg-line" marker-end="url(#dg-arrow)"/>
+      <text x="634" y="216" class="en dg-s" text-anchor="middle">keys, mouse</text><text x="634" y="216" class="ja dg-s" text-anchor="middle">キー・マウス</text>
+      <line x1="694" y1="290" x2="574" y2="290" class="dg-line" marker-end="url(#dg-arrow)"/>
+      <text x="634" y="310" class="en dg-s" text-anchor="middle">what to show</text><text x="634" y="310" class="ja dg-s" text-anchor="middle">画面の内容</text>
+      <rect x="700" y="174" width="259" height="164" class="dg-nv"/>
+      <text x="716" y="200" class="dg-mono dg-nvt">nvim --embed</text>
+      <text x="716" y="220" class="en dg-s">your installed Neovim</text><text x="716" y="220" class="ja dg-s">インストール済みの Neovim</text>
+      <text x="716" y="256" class="dg-m">init.lua / init.vim</text>
+      <text x="716" y="284" class="en dg-m">Plugins, LSP</text><text x="716" y="284" class="ja dg-m">プラグイン・LSP</text>
+      <text x="716" y="312" class="en dg-m">Buffers and editing</text><text x="716" y="312" class="ja dg-m">バッファと編集</text>
+    </svg>
+    </div>
+    <figcaption><span class="en">wingnvim takes over display and input from the terminal. It passes your keys and mouse to Neovim and draws what Neovim says should be on screen using Windows' own rendering. Neovim itself is not modified.</span><span class="ja">wingnvim は、ターミナルに代わって画面表示と入力を担当します。キーとマウスの操作を Neovim に渡し、Neovim が決めた画面の内容を Windows の描画機能で表示します。Neovim 本体には手を加えません。</span></figcaption>
+  </figure>
+  </section>
+
+  <section id="windows">
+    <div class="kick"></div>
+    <h2><span class="en">Windows integration</span><span class="ja">Windows に馴染む操作性</span></h2>
+    <div class="prose">
+      <p class="en">It is designed for Windows only, so the gestures you know from other Windows apps are built in, one at a time.</p>
+      <p class="ja">Windows 専用に設計したので、Windows のアプリでおなじみの操作をひとつずつ入れています。</p>
+    </div>
+    <div class="grid w">
+      <div><img class="mini" src="feat-select.png" width="440" height="116" alt="An error message on the command line selected by dragging"><h3><span class="en">Copy from the command line and error messages</span><span class="ja">コマンドラインやエラーメッセージのコピー</span></h3><p><span class="en">Drag over an error message or the command line and the text goes to the clipboard, so you can paste an error straight into a search or a bug report. Hold Shift to select anywhere on screen. Ctrl+C copies it again.</span><span class="ja">エラーメッセージやコマンドラインの文字をドラッグで選ぶと、そのままクリップボードに入ります。エラーの文面を、そのまま検索や報告に貼れます。Shift を押しながらなら画面のどこでも選べます。Ctrl+C でもう一度コピーできます。</span></p></div>
+      <div><img class="mini" src="feat-drop.png" width="555" height="234" alt="A file dragged from Explorer and opened in wingnvim"><h3><span class="en">File drag and drop</span><span class="ja">ファイルのドラッグ＆ドロップ</span></h3><p><span class="en">Drop a file from Explorer and it opens in the split you dropped it on. In a terminal, a dropped file only types its path.</span><span class="ja">エクスプローラーからファイルを落とすと、落とした分割ウィンドウでそのファイルが開きます。ターミナルでは、ファイルを落としてもパスの文字が入力されるだけです。</span></p></div>
+      <div><img class="mini" src="feat-scroll.png" width="564" height="220" alt="Two splits, each with its own scrollbar"><h3><span class="en">Scrollbars for every split</span><span class="ja">分割ウィンドウごとのスクロールバー</span></h3><p><span class="en">Every split gets its own bar, right beside it. Grab the thumb and drag.</span><span class="ja">分割したウィンドウそれぞれの隣にバーが付きます。つまみを掴んでドラッグできます。</span></p></div>
+      <div><img class="mini" src="feat-ime.png" width="440" height="272" alt="Japanese being typed at the cursor with the candidate list below it"><h3><span class="en">Inline Japanese input</span><span class="ja">日本語のインライン入力</span></h3><p><span class="en">IME composition text is drawn at the cursor, in insert mode and on the command line. IME turns off when you return to normal mode.</span><span class="ja">未確定の文字を、挿入モードでもコマンドラインでもカーソル位置に描きます。ノーマルモードに戻ると IME を切ります。</span></p></div>
+    </div>
+  </section>
+
+  <section id="glyphs">
+    <div class="kick"></div>
+    <h2><span class="en">Symbol width adjustment and color emoji</span><span class="ja">記号の表示幅調整とカラー絵文字</span></h2>
+    <div class="two">
+      <div class="prose">
+        <p class="en">Neovim counts ⚀ or ⇨ as one cell, but the font draws them wider. In a terminal and in most GUIs the glyph is cut in half, or it runs over the next letter. wingnvim <strong>measures the glyphs of your font</strong> and gives each one the room it needs. Emoji are drawn in color, including sequences like 1️⃣.</p>
+        <p class="ja">Neovim は ⚀ や ⇨ を 1 桁と数えますが、フォントはもっと広く描きます。ターミナルや多くの GUI では、字形が半分で切れるか、隣の文字に重なります。wingnvim は<strong>使っているフォントの字形を実際に測って</strong>、文字ごとに必要な幅を取ります。絵文字は色付きで、1️⃣ のような組み合わせも描けます。</p>
+      </div>
+      <div class="cmp">
+        <figure><div class="shot plain"><img src="glyphs-terminal.png" width="400" height="82" alt="Neovim in Windows Terminal: keycap digits missing, emoji-style symbols, mathematical letters and Telugu letters drawn on top of each other"></div><figcaption><span class="en">Neovim in Windows Terminal</span><span class="ja">Windows Terminal の Neovim</span></figcaption></figure>
+        <figure><div class="shot plain"><img src="glyphs-wingnvim.png" width="470" height="94" alt="wingnvim: the same four lines with keycap digits shown and every symbol and letter side by side"></div><figcaption>wingnvim <span class="en">(wide_glyphs = double)</span><span class="ja">(wide_glyphs = double)</span></figcaption></figure>
+      </div>
+      <p class="note"><span class="en">The same file on the same PC. Windows Terminal uses its default font, wingnvim uses MS Gothic.</span><span class="ja">同じ PC で同じファイルを開いたところです。Windows Terminal は標準のフォント、wingnvim は MS ゴシックです。</span></p>
+    </div>
+    <div class="grid w">
+      <div><h3><span class="en">Width adjustment modes</span><span class="ja">表示幅の調整方法</span></h3><p><span class="en"><code>fit</code> draws a wide glyph inside its cell and lets it use the blank after it. <code>double</code> tells Neovim the glyph takes two cells, so the cursor and wrapping agree.</span><span class="ja"><code>fit</code> は桁の中に収めて描き、後ろが空白ならそこまで使います。<code>double</code> は Neovim 側でも 2 桁として扱うので、カーソルも折り返しも合います。</span></p></div>
+      <div><h3><span class="en">Half-width Latin letters</span><span class="ja">欧文文字の半角表示</span></h3><p><span class="en">Japanese fonts draw accented Latin, Greek and Cyrillic full-width. wingnvim draws them with your next font, at half width.</span><span class="ja">日本語フォントは、アクセント付きの英字やギリシャ文字を全角幅で持っています。wingnvim は次の候補のフォントで半角に描きます。</span></p></div>
+    </div>
+  </section>
+
+  <section id="tabs">
+    <div class="kick"></div>
+    <h2><span class="en">Multi-row tabs</span><span class="ja">自動で折り返す多段タブ</span></h2>
+    <div class="prose">
+      <p class="en">Most tab bars scroll once they fill up, and the file you want is somewhere off the edge. wingnvim first shrinks the tabs, and when they reach a minimum width it <strong>adds another row</strong>. Every tab keeps a number and enough of its name to recognise. Hover for the full path.</p>
+      <p class="ja">多くのタブバーは、いっぱいになると横にスクロールします。探しているファイルは画面の外です。wingnvim はまずタブを縮め、これ以上縮められない幅になったら<strong>段を増やします</strong>。どのタブにも番号と、見分けられるだけの名前が残ります。マウスを乗せればフルパスが出ます。</p>
+    </div>
+
+    <div class="demo" aria-label="Tab bar demo">
+      <div class="title"><img src="icon.png" alt="">wingnvim</div>
+      <div class="tabs" id="demo-tabs"></div>
+      <div class="pane"><span class="c">/// n 枚のタブを幅 client_w に並べる。</span><br><span class="k">pub fn</span> layout(n: usize, client_w: f32, row_h: f32) -&gt; Layout {</div>
+    </div>
+    <div class="controls">
+      <button type="button" id="add"><span class="en">Open 4 more files</span><span class="ja">ファイルをあと 4 つ開く</span></button>
+      <button type="button" id="del"><span class="en">Close 4</span><span class="ja">4 つ閉じる</span></button>
+      <output id="count" for="add del"></output>
+    </div>
+    <p class="note" style="margin-top:14px">
+      <span class="en">The demo above reproduces the real tab layout.</span>
+      <span class="ja">上のデモでは、実際のタブ配置を再現しています。</span>
+    </p>
+    <figure class="how tabfig">
+      <svg viewBox="0 0 940 212" role="img" aria-label="Left: a tab being dragged along the tab bar to a new position. Right: a tab dragged out of the window becomes a new window.">
+        <defs><marker id="tg-a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="tg-ah"/></marker></defs>
+        <rect x="10" y="14" width="430" height="176" class="tg-win"/><rect x="10" y="14" width="430" height="34" class="tg-bar"/>
+        <rect x="16" y="19" width="84" height="24" class="tg-tab"/><text x="24" y="35" class="tg-txt"><tspan class="tg-n">1</tspan> main.rs</text><rect x="104" y="19" width="84" height="24" class="tg-tab"/><text x="112" y="35" class="tg-txt"><tspan class="tg-n">2</tspan> grid.rs</text><rect x="280" y="19" width="84" height="24" class="tg-tab"/><text x="288" y="35" class="tg-txt"><tspan class="tg-n">4</tspan> keys.rs</text>
+        <rect x="192" y="19" width="84" height="24" class="tg-slot"/>
+        <rect x="232" y="62" width="84" height="24" class="tg-drag"/><text x="240" y="78" class="tg-txt"><tspan class="tg-n">3</tspan> tabs.rs</text>
+        <path d="M320 74 H364 V52" class="tg-arrow" marker-end="url(#tg-a)"/>
+        <path d="M262 92 l0 17 l4.5 -4 l3.5 8 l3 -1.4 l-3.5 -8 l6 -0.5 z" class="tg-cur"/>
+        <rect x="26" y="112" width="210" height="6" class="tg-code"/>
+        <rect x="26" y="130" width="150" height="6" class="tg-code"/>
+        <rect x="26" y="148" width="260" height="6" class="tg-code"/>
+        <rect x="26" y="166" width="120" height="6" class="tg-code"/>
+        <rect x="500" y="14" width="250" height="150" class="tg-win"/><rect x="500" y="14" width="250" height="34" class="tg-bar"/>
+        <rect x="506" y="19" width="76" height="24" class="tg-tab"/><text x="514" y="35" class="tg-txt"><tspan class="tg-n">1</tspan> main.rs</text><rect x="586" y="19" width="76" height="24" class="tg-tab"/><text x="594" y="35" class="tg-txt"><tspan class="tg-n">2</tspan> grid.rs</text>
+        <rect x="666" y="19" width="76" height="24" class="tg-slot"/>
+        <rect x="516" y="70" width="150" height="6" class="tg-code"/>
+        <rect x="516" y="88" width="100" height="6" class="tg-code"/>
+        <rect x="516" y="106" width="180" height="6" class="tg-code"/>
+        <path d="M704 46 C 704 74, 760 70, 782 84" class="tg-arrow" marker-end="url(#tg-a)"/>
+        <rect x="770" y="92" width="160" height="112" class="tg-win tg-new"/><rect x="770" y="92" width="160" height="34" class="tg-bar"/>
+        <rect x="776" y="97" width="84" height="24" class="tg-drag"/><text x="784" y="113" class="tg-txt"><tspan class="tg-n">1</tspan> tabs.rs</text>
+        <rect x="786" y="142" width="110" height="6" class="tg-code"/>
+        <rect x="786" y="160" width="70" height="6" class="tg-code"/>
+        <rect x="786" y="178" width="96" height="6" class="tg-code"/>
+      </svg>
+    </figure>
+    <div class="grid w">
+      <div><h3><span class="en">Drag to reorder</span><span class="ja">ドラッグで並べ替え</span></h3><p><span class="en">Move a tab along the bar or between rows, like in a browser.</span><span class="ja">ブラウザと同じように、タブを掴んで段の中でも段をまたいでも動かせます。</span></p></div>
+      <div><h3><span class="en">Detach tabs and move them between windows</span><span class="ja">タブの切り離しとウィンドウ間の移動</span></h3><p><span class="en">The buffer moves with its unsaved changes and its undo history. Drop it on another wingnvim window to move it there.</span><span class="ja">未保存の変更も undo の履歴も一緒に移ります。別の wingnvim のウィンドウに落とせば、そちらへ移ります。</span></p></div>
+    </div>
+  </section>
+
+  <section id="speed">
+    <div class="kick"></div>
+    <h2><span class="en">Faster startup with tray standby</span><span class="ja">タスクトレイ常駐で起動時間を短縮</span></h2>
+    <div class="prose">
+      <p class="en">Neovim with a real config takes a while to start. Keep wingnvim running in the tray and it <strong>prepares a background window with Neovim and your plugins already loaded</strong>. Opening a file shows that window at once and prepares the next one.</p>
+      <p class="ja">設定とプラグインを入れた Neovim は、起動に時間がかかります。wingnvim をタスクトレイに常駐させると、<strong>プラグインを読み込み終えた Neovim を、バックグラウンドのウィンドウで先に用意しておきます</strong>。ファイルを開くと、そのウィンドウをすぐに表示して、次のウィンドウを用意します。</p>
+    </div>
+    <div class="chart" role="img" aria-label="Time until file text is on screen, median in milliseconds: wingnvim (running in the tray) 350; Notepad (new window) 397; gvim (Vim 9.1) 1051; wingnvim (not in the tray) 1173; Console + nvim (conhost) 1303; Other Neovim GUIs (six apps) 1566; Windows Terminal + nvim 1717.">
+      <div class="row top"><div class="lab">wingnvim<small><span class="en">running in the tray</span><span class="ja">タスクトレイに常駐しているとき</span></small></div><div class="bar w"><i class="rg" style="left:calc(9.03% - 1px);width:calc(0.50% + 2px)"></i><i class="bx" style="left:9.05%;width:0.42%"></i><i class="md" style="left:9.21%"></i><span style="left:9.53%">350</span></div></div>
+      <div class="row"><div class="lab"><span class="en">Notepad</span><span class="ja">メモ帳</span><small><span class="en">new window</span><span class="ja">新しいウィンドウ</span></small></div><div class="bar"><i class="rg" style="left:9.95%;width:2.79%"></i><i class="bx" style="left:10.03%;width:1.21%"></i><i class="md" style="left:10.45%"></i><span style="left:12.74%">397</span></div></div>
+      <div class="row"><div class="lab">gvim<small>Vim 9.1</small></div><div class="bar"><i class="rg" style="left:27.26%;width:6.08%"></i><i class="bx" style="left:27.29%;width:0.66%"></i><i class="md" style="left:27.66%"></i><span style="left:33.34%">1051</span></div></div>
+      <div class="row"><div class="lab">wingnvim<small><span class="en">not in the tray</span><span class="ja">タスクトレイに常駐していないとき</span></small></div><div class="bar"><i class="rg" style="left:30.13%;width:11.63%"></i><i class="bx" style="left:30.16%;width:1.87%"></i><i class="md" style="left:30.87%"></i><span style="left:41.76%">1173</span></div></div>
+      <div class="row"><div class="lab"><span class="en">Console + nvim</span><span class="ja">コンソール + nvim</span><small>conhost</small></div><div class="bar"><i class="rg" style="left:33.45%;width:22.74%"></i><i class="bx" style="left:33.82%;width:0.95%"></i><i class="md" style="left:34.29%"></i><span style="left:56.18%">1303</span></div></div>
+      <div class="row"><div class="lab"><span class="en">Other Neovim GUIs</span><span class="ja">他の Neovim GUI</span><small><span class="en">six apps</span><span class="ja">6 種</span></small></div><div class="bar"><i class="rg" style="left:33.08%;width:60.26%"></i><i class="bx" style="left:35.62%;width:28.33%"></i><i class="md" style="left:41.21%"></i><span style="left:93.34%">1566</span></div></div>
+      <div class="row"><div class="lab">Windows Terminal + nvim</div><div class="bar"><i class="rg" style="left:44.82%;width:2.39%"></i><i class="bx" style="left:44.92%;width:2.08%"></i><i class="md" style="left:45.18%"></i><span style="left:47.21%">1717</span></div></div>
+      <div class="row axis"><div class="lab"></div><div class="ticks"><span style="left:0">0</span><span style="left:26.32%">1000</span><span style="left:52.63%">2000</span><span style="left:78.95%">3000 ms</span></div></div>
+    </div>
+    <p class="note">
+      <span class="en">Each row shows 8 runs: the thin line is the fastest to the slowest run, the box is the middle half, the mark and the number are the median (milliseconds). Time runs from opening the file through its file association until the file's text is readable on screen, measured by screen capture in steps of about 17 ms. Every Neovim row loads the same real-world config with about twenty plugins. Test machine: a 2010 Phenom II X6 with a hard disk, Windows 10; a faster PC shortens every row.</span>
+      <span class="ja">各行は 8 回の計測です。細い線が最速から最遅まで、箱がまんなかの半分、印と数字が中央値 (ミリ秒) です。関連付けからファイルを開いて、文字が画面で読めるようになるまでの時間を、画面の取り込みで測りました (刻みは約 17 ms)。Neovim を使う行はどれも、プラグインを 20 ほど入れた同じ実用の設定を読み込んでいます。計測機は 2010 年の Phenom II X6、HDD、Windows 10 です。速い PC ではどの行も短くなります。</span>
+    </p>
+    <p class="note">
+      <span class="en">On this machine, the time from opening a file to its text being on screen was 1,173 ms for a normal start and 350 ms with wingnvim in the tray, about 70% less. For reference, Notepad took 397 ms on the same machine. With the Windows window animation turned off, wingnvim took 236 ms and Notepad 139 ms. For other Neovim GUIs, one row sums up six apps of the same kind as a rough guide (those with a Windows download and a release in the last three years; the line runs from the fastest to the slowest of the six, the number is their median).</span>
+      <span class="ja">この計測環境では、ファイルを開いてから内容が表示されるまでの時間は、通常起動で 1,173 ms、タスクトレイ常駐時で 350 ms でした。事前起動で待ち時間が約 70% 短くなります。参考として、同じ環境でのメモ帳は 397 ms でした。Windows のウィンドウアニメーションを無効にした場合は、wingnvim が 236 ms、メモ帳が 139 ms でした。他の Neovim GUI については、同種のアプリの起動時間の目安として、6 種をまとめて載せています (Windows 用の配布があり、3 年以内にリリースのあるもの。線は 6 種のうち最速から最遅まで、数字はその中央値です)。</span>
+    </p>
+    <div class="grid w">
+      <div><h3><span class="en">Enabling tray standby</span><span class="ja">常駐の有効化</span></h3><p><span class="en">Tick “wait in the tray” in the installer, or switch on tray standby in the settings window. It can start when you sign in to Windows.</span><span class="ja">インストーラーで「タスクトレイに待機」を選ぶか、設定画面の「トレイ待機」をオンにします。Windows のサインイン時に自動で常駐を始められます。</span></p></div>
+      <div><h3><span class="en">The tray menu</span><span class="ja">トレイのメニュー</span></h3><p><span class="en">Right-click the tray icon for a new window, the settings window, the ini file, reloading settings, and logging. Double-click opens a new window.</span><span class="ja">トレイのアイコンを右クリックすると、新しいウィンドウ、設定画面、設定ファイルを開く、設定の再読込、ログの出力を選べます。ダブルクリックで新しいウィンドウが開きます。</span></p></div>
+      <div><h3><span class="en">Config changes apply automatically</span><span class="ja">設定変更を自動反映</span></h3><p><span class="en">When you change wingnvim.ini or your Neovim config, the background window is rebuilt with the new settings.</span><span class="ja">wingnvim.ini や Neovim の設定を書き換えると、用意してあるウィンドウを新しい設定で作り直します。</span></p></div>
+    </div>
+  </section>
+
+  <section id="gvim">
+    <div class="kick"></div>
+    <h2><span class="en">gvim compatibility</span><span class="ja">gvim の設定を引き継ぐ</span></h2>
+    <div class="grid n">
+      <div><h3><span class="en">Reads your gvimrc</span><span class="ja">gvimrc を読み込む</span></h3><p><span class="en">Neovim does not normally read a gvimrc, but if you tell wingnvim where yours is, it is sourced after your init: colors, menus, fonts. Lines Neovim does not know are skipped.</span><span class="ja">Neovim は gvimrc を通常読みませんが、wingnvim に場所を教えると、init のあとに読み込みます。配色、メニュー、フォントの設定が効きます。Neovim にない設定の行は飛ばします。</span></p></div>
+      <div><h3><span class="en">Inherits your guifont</span><span class="ja">guifont の設定を継承</span></h3><p><span class="en"><code>set guifont=Consolas:h12</code> works, with a comma-separated list of fallbacks. <code>guifontwide</code> and <code>linespace</code> too.</span><span class="ja"><code>set guifont=Consolas:h12</code> がそのまま効きます。カンマ区切りで候補も書けます。<code>guifontwide</code> と <code>linespace</code> も同じです。</span></p></div>
+      <div><h3><span class="en">gvim key mappings keep working</span><span class="ja">gvim 用のキーマッピングがそのまま使える</span></h3><p><span class="en">Key combinations such as Ctrl+6 or Ctrl+^ reach Neovim as the same keys gvim sees on your keyboard layout, so mappings written for gvim need no changes.</span><span class="ja">Ctrl+6 や Ctrl+^ のような組み合わせが、gvim と同じキーとして Neovim に届きます。日本語配列でも、gvim 用に書いたマッピングを書き換える必要はありません。</span></p></div>
+    </div>
+  </section>
+
+  <section id="settings">
+    <div class="kick"></div>
+    <h2><span class="en">Graphical settings</span><span class="ja">GUI からの設定変更</span></h2>
+    <div class="two">
+      <div>
+        <div class="prose">
+          <p class="en">Right-click the tray icon and choose <strong>Settings</strong>. Everything it shows is also a line in the plain file <code>wingnvim.ini</code>. Each item shows which line of <code>wingnvim.ini</code> it is, what you can choose, and what it does. Saving rewrites only the lines you changed and keeps your comments.</p>
+          <p class="en">The <strong>Info</strong> page lists the config files in use. <code>:WingnvimInfo</code> dumps everything into a buffer: sourced scripts, options and where they were set, every mapping, command and autocommand. Handy for a bug report.</p>
+          <p class="ja">タスクトレイのアイコンを右クリックして<strong>設定</strong>を選びます。画面の項目はすべて、<code>wingnvim.ini</code> というテキストファイルの 1 行でもあります。項目ごとに、<code>wingnvim.ini</code> のどの行か、何を選べるか、どう働くかが出ます。保存では変えた行だけを書き換え、コメントは残します。</p>
+          <p class="ja"><strong>情報</strong>のページには、読み込んでいる設定ファイルが並びます。<code>:WingnvimInfo</code> は、読み込んだスクリプト、オプションとその設定元、マッピング、コマンド、自動コマンドをまとめてバッファに書き出します。不具合の報告にそのまま貼れます。</p>
+        </div>
+        <pre><span class="c">; wingnvim.ini</span>
+<span class="h">[font]</span>
+name = Myrica M, Consolas
+size = 12
+wide_glyphs = <span class="s">double</span>   <span class="c">; fit | double</span>
+
+<span class="h">[tray]</span>
+enabled = <span class="s">true</span>          <span class="c">; wait in the tray</span>
+
+<span class="h">[gvimrc]</span>
+file = ~\.vim\_gnvimrc</pre>
+      </div>
+      <div class="shot plain"><img src="settings.png" width="668" height="584" alt="wingnvim settings window, Font page: font list with a Choose button, size, wide font, line spacing, wide glyph mode, each with a description"></div>
+    </div>
+  </section>
+
+  <section id="features">
+    <div class="kick"></div>
+    <h2><span class="en">Other</span><span class="ja">その他</span></h2>
+    <div class="grid n">
+      <div><h3><span class="en">Mappings for extended keys</span><span class="ja">拡張キーのマッピング</span></h3><p><span class="en">F13–F24, the numpad, the Japanese keys (無変換, 変換, 英数, カタカナひらがな, 半角/全角), the Menu key, Pause, Scroll Lock, and the browser and media keys can all be mapped. For a macro pad or gaming keypad, assign F13–F24 to its buttons in the vendor software.</span><span class="ja">F13〜F24、テンキー、無変換・変換・英数・カタカナひらがな・半角/全角、アプリ (メニュー) キー、Pause、Scroll Lock、ブラウザやメディアのキーにマッピングを割り当てられます。左手デバイスのボタンは、付属ソフトで F13〜F24 を割り当てれば使えます。</span></p></div>
+      <div><h3><span class="en">Keep using your plugins</span><span class="ja">いつものプラグインを引き続き使える</span></h3><p><span class="en">Neovim draws the screen the same way it does in a terminal. Only the grid and the tab line are taken over, which leaves little room for incompatibility.</span><span class="ja">Neovim はターミナルとほぼ同じように画面を作ります。GUI が引き取るのはグリッドとタブ行だけなので、相性の問題が起きにくい作りです。</span></p></div>
+      <div><h3><span class="en">WSL file support</span><span class="ja">WSL ファイルの権限を維持</span></h3><p><span class="en">Saving keeps the executable bit, new files get LF, and symlinks are followed.</span><span class="ja">保存しても実行権限が落ちず、新しいファイルは LF、シンボリックリンクはたどって開きます。</span></p></div>
+      <div><h3><span class="en">Title bar follows your colorscheme</span><span class="ja">タイトルバーも配色に合わせる</span></h3><p><span class="en">On Windows 11 the title bar takes the background color of the colorscheme.</span><span class="ja">Windows 11 では、タイトルバーがカラースキームの背景色に追従します。</span></p></div>
+      <div><h3><span class="en">A 1 MB executable</span><span class="ja">約 1 MB の実行ファイル</span></h3><p><span class="en">The program is about 1 MB, and the installer about 2.5 MB.</span><span class="ja">本体は約 1 MB、インストーラーは約 2.5 MB です。</span></p></div>
+    </div>
+  </section>
+
+  <footer>
+    <span>wingnvim · MIT</span>
+    <span><a href="https://github.com/oskbt/wingnvim">github.com/oskbt/wingnvim</a> · <span class="en">made by</span><span class="ja">作者</span> <a href="https://github.com/oskbt">oskbt</a></span>
+  </footer>
+</div>
+
+<script>
+(function () {
+  var root = document.documentElement, btn = document.getElementById('lang');
+  function setLang(l) {
+    root.dataset.lang = l; root.lang = l;
+    btn.textContent = l === 'ja' ? 'English' : '日本語';
+    document.title = 'wingnvim';
+    render();
+  }
+  btn.addEventListener('click', function () {
+    var l = root.dataset.lang === 'ja' ? 'en' : 'ja';
+    try { localStorage.setItem('wingnvim-lang', l); } catch (e) {}
+    setLang(l);
+  });
+
+  // The same rule as src/tabs.rs: shrink from the widest tab down to a minimum,
+  // then add a row; spread the tabs evenly so each row is filled.
+  var FILES = ['main.rs','render.rs','grid.rs','geom.rs','tabs.rs','tray.rs','rpc.rs','keys.rs','config.rs','standby.rs',
+    'lua_tests.rs','wsl_tests.rs','e2e_tabs.rs','e2e_tray.rs','e2e_config.rs','Cargo.toml','Cargo.lock','build.rs',
+    'README.md','README.ja.md','LICENSE','wingnvim.ini','wingnvim.iss','build-release.ps1','ci.yml','release.yml',
+    '.gitignore','make_logo.py','init.lua','lazy-lock.json','colors.vim','notes.md','todo.txt','index.html','style.css','app.ts'];
+  var MAXW = 200, MINW = 104, n = 14;
+  var bar = document.getElementById('demo-tabs'), out = document.getElementById('count');
+  function render() {
+    var w = bar.clientWidth - 50, rows = 1;
+    while (Math.ceil(n / rows) * MINW > w && rows < n) rows++;
+    var per = Math.ceil(n / rows);
+    bar.style.gridTemplateColumns = 'repeat(' + per + ', minmax(0, ' + MAXW + 'px))';
+    var h = '';
+    for (var i = 0; i < n; i++) h += '<div class="tab' + (i === 4 ? ' cur' : '') + '"><i>' + (i + 1) + '</i><span>' + FILES[i] + '</span><b>×</b></div>';
+    bar.innerHTML = h + '<span class="plus">+</span>';
+    var ja = root.dataset.lang === 'ja';
+    out.textContent = ja ? ('タブ ' + n + ' 枚 · ' + rows + ' 段 · 隠れているタブ 0') : (n + ' tabs · ' + rows + (rows > 1 ? ' rows' : ' row') + ' · 0 hidden');
+  }
+  document.getElementById('add').addEventListener('click', function () { n = Math.min(FILES.length, n + 4); render(); });
+  document.getElementById('del').addEventListener('click', function () { n = Math.max(2, n - 4); render(); });
+  window.addEventListener('resize', render);
+
+  var saved = null;
+  try { saved = localStorage.getItem('wingnvim-lang'); } catch (e) {}
+  setLang(saved || (location.hash === '#ja' || (navigator.language || '').indexOf('ja') === 0 ? 'ja' : 'en'));
+})();
+</script>
+</body>
+</html>
